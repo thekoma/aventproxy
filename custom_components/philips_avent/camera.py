@@ -11,9 +11,11 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import (
+    CONF_AAC_AUDIO,
     CONF_BRIDGE_HOST,
     CONF_BRIDGE_PORT,
     CONF_TALKBACK,
+    DEFAULT_AAC_AUDIO,
     DEFAULT_BRIDGE_HOST,
     DEFAULT_BRIDGE_PORT,
     DEFAULT_TALKBACK,
@@ -38,9 +40,12 @@ async def async_setup_entry(
     bridge_port = entry.options.get(CONF_BRIDGE_PORT, DEFAULT_BRIDGE_PORT)
     bridge_host = entry.options.get(CONF_BRIDGE_HOST, DEFAULT_BRIDGE_HOST)
     talkback = entry.options.get(CONF_TALKBACK, DEFAULT_TALKBACK)
+    aac_audio = entry.options.get(CONF_AAC_AUDIO, DEFAULT_AAC_AUDIO)
     entities = []
     for cam_id, coordinator in data["coordinators"].items():
-        entities.append(AventCamera(coordinator, cam_id, bridge_port, bridge_host, talkback))
+        entities.append(
+            AventCamera(coordinator, cam_id, bridge_port, bridge_host, talkback, aac_audio=aac_audio)
+        )
     async_add_entities(entities)
 
 
@@ -58,14 +63,19 @@ class AventCamera(Camera):
         bridge_port: int = DEFAULT_BRIDGE_PORT,
         bridge_host: str = DEFAULT_BRIDGE_HOST,
         talkback: bool = DEFAULT_TALKBACK,
+        *,
+        aac_audio: bool = DEFAULT_AAC_AUDIO,
     ):
         super().__init__()
         self.coordinator = coordinator
         self._cam_id = cam_id
         self._attr_unique_id = f"{cam_id}_camera"
-        self._stream_url = build_rtsp_url(
-            bridge_host, bridge_port, coordinator.camera_name, cam_id, coordinator.rtsp_path
-        )
+        url = (bridge_host, bridge_port, coordinator.camera_name, cam_id, coordinator.rtsp_path)
+        self._stream_url = build_rtsp_url(*url)
+        # The stream asks the bridge for the AAC copy of the audio while the
+        # option is on, for Home Assistant's HLS; snapshots keep the plain
+        # URL, so they start no encoder on the bridge.
+        self._source_url = build_rtsp_url(*url, aac_audio=aac_audio)
         self._attr_device_info = build_device_info(coordinator, cam_id)
         if talkback and CameraEntityCapabilities is not None:
             # Home Assistant offers its microphone (a Labs preview, over WebRTC
@@ -75,7 +85,7 @@ class AventCamera(Camera):
             self._attr_camera_entity_capabilities = CameraEntityCapabilities(two_way_audio=True)
 
     async def stream_source(self) -> str:
-        return self._stream_url
+        return self._source_url
 
     async def async_camera_image(
         self,

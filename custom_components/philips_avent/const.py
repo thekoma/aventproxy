@@ -169,6 +169,13 @@ CONF_TALKBACK = "talkback"
 DEFAULT_TALKBACK = False
 CONF_LAN_STREAMING = "lan_streaming"
 DEFAULT_LAN_STREAMING = True
+# The camera's stream URL asks the bridge for an AAC copy of the G.711 audio
+# (?audio=aac, see build_rtsp_url), because Home Assistant's HLS keeps only AAC
+# and MP3 and plays the cameras without sound. Costs one ffmpeg per stream
+# while Home Assistant plays it; other clients of the bridge are not affected.
+# A bridge before 2026.12.0 ignores the query.
+CONF_AAC_AUDIO = "aac_audio"
+DEFAULT_AAC_AUDIO = False
 
 
 def lullaby_report_id(raw: object) -> int | None:
@@ -292,7 +299,15 @@ def unique_camera_name(name: str, cam_id: str, path: str) -> str:
     return f"{name} {path[len(base) + 1:].replace('_', ' ')}"
 
 
-def build_rtsp_url(host: str, port: int, name: str, cam_id: str, path: str | None = None) -> str:
+def build_rtsp_url(
+    host: str,
+    port: int,
+    name: str,
+    cam_id: str,
+    path: str | None = None,
+    *,
+    aac_audio: bool = False,
+) -> str:
     """Build the RTSP URL Home Assistant should pull the stream from.
 
     The host defaults to localhost, which only holds when the bridge runs
@@ -301,5 +316,9 @@ def build_rtsp_url(host: str, port: int, name: str, cam_id: str, path: str | Non
     "Connection refused" makes the camera entity flap between Unavailable and
     Idle, because Home Assistant marks a camera unavailable while its stream
     cannot be opened (issue #62).
+
+    ``aac_audio`` asks the bridge for the AAC copy of the audio on this
+    connection (``?audio=aac``); an older bridge ignores the query.
     """
-    return f"rtsp://{host or DEFAULT_BRIDGE_HOST}:{port}/{path or sanitize_rtsp_path(name, cam_id)}"
+    query = "?audio=aac" if aac_audio else ""
+    return f"rtsp://{host or DEFAULT_BRIDGE_HOST}:{port}/{path or sanitize_rtsp_path(name, cam_id)}{query}"

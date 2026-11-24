@@ -143,6 +143,12 @@ func runDirect(cmd *cobra.Command, args []string) error {
 	server := rtsp.NewRTSPServer(port, storageManager)
 	server.MobileClient = client
 	server.Talkback = talkback
+	// ?audio=aac on the stream URL adds an AAC copy of the audio, for Home
+	// Assistant's HLS, when there is an ffmpeg for it.
+	server.AACFFmpeg = rtsp.FindFFmpeg()
+	if server.AACFFmpeg == "" {
+		core.Logger.Info().Msg("No ffmpeg with AAC: ?audio=aac gets G.711 audio only, which Home Assistant's HLS drops")
+	}
 
 	if err := server.Start(); err != nil {
 		return fmt.Errorf("failed to start RTSP server: %v", err)
