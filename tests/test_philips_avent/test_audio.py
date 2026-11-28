@@ -20,7 +20,6 @@ from audio import (
     new_iv,
     parse_catalogue,
     track_id_for,
-    track_id_in,
     track_labels,
     track_options,
     upload_recording,
@@ -189,19 +188,6 @@ class TestTrackLabels:
         assert track_id_for("Brahms' Lullaby", tracks) == 19204254
         assert track_id_for("Mum singing", tracks) == 5
         assert track_id_for("Mum singing", None) is None
-
-
-class TestTrackIdIn:
-    def test_the_escaped_form_the_cloud_poll_returns(self):
-        assert track_id_in('{\\"bizcode\\":\\"phi-no-bm\\",\\"id\\":19204254,\\"errcode\\":0}') == 19204254
-
-    def test_plain_json_and_a_dict(self):
-        assert track_id_in('{"bizcode":"phi-no-bm","id":5,"errcode":0}') == 5
-        assert track_id_in({"bizcode": "phi-no-bm", "id": 5}) == 5
-
-    def test_anything_else_is_none(self):
-        for value in (None, "", "junk", '{"id":"5"}', "[1]", 5):
-            assert track_id_in(value) is None
 
 
 class TestUpload:

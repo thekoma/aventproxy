@@ -16,7 +16,6 @@ com.thingclips.smart.camera.audiomanager package (app 1.10.0).
 from __future__ import annotations
 
 import asyncio
-import json
 import secrets
 import string
 import struct
@@ -121,21 +120,6 @@ def track_id_for(option: str, catalogue: list[Track] | None) -> int | None:
         if label == option:
             return track_id
     return None
-
-
-def track_id_in(value: Any) -> int | None:
-    """The track id in DPS 202 or 248, e.g. {"bizcode":"phi-no-bm","id":19204254}.
-
-    The cloud poll returns that JSON with every quote escaped, {\\"bizcode\\":...},
-    which json.loads refuses as it stands.
-    """
-    if isinstance(value, str):
-        try:
-            value = json.loads(value.replace('\\"', '"'))
-        except json.JSONDecodeError:
-            return None
-    track_id = value.get("id") if isinstance(value, dict) else None
-    return track_id if isinstance(track_id, int) else None
 
 
 def wav_from_pcm(pcm: bytes) -> bytes:

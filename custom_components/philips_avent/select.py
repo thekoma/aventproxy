@@ -80,7 +80,11 @@ class AventLullabySelect(CoordinatorEntity, SelectEntity):
 
     def _current_track_id(self) -> int | None:
         """The track id the camera last reported in DPS 248, if any."""
-        return lullaby_report_id((self.coordinator.data or {}).get("248"))
+        return lullaby_report_id((self.coordinator.data or {}).get(DPS_LULLABY_CURRENT))
+
+    @property
+    def options(self) -> list[str]:
+        return audio.track_options(self.coordinator.catalogue, preset=self._preset)
 
     @property
     def current_option(self) -> str | None:
@@ -100,11 +104,29 @@ class AventLullabySelect(CoordinatorEntity, SelectEntity):
         # The monitor echoes the chosen track in DPS 248, not in the 202 written.
         await self.coordinator.set_dps(
             {
-                "202": json.dumps({"bizcode": "phi-no-bm", "id": track_id}),
+                DPS_LULLABY_PLAY: json.dumps({"bizcode": LULLABY_BIZ_CODE, "id": track_id}),
                 DPS_LULLABY_CONTROL: "play",
             },
-            optimistic={"248": json.dumps({"bizcode": "phi-no-bm", "id": track_id, "errcode": 0})},
+            optimistic={
+                DPS_LULLABY_CURRENT: json.dumps({"bizcode": LULLABY_BIZ_CODE, "id": track_id, "errcode": 0})
+            },
         )
+
+
+class AventRecordingSelect(AventLullabySelect):
+    """The camera's own recordings, which the app lists apart from the presets.
+
+    The app plays a recording with the same DPS 202 command as a preset and
+    stops it through DPS 201 like one. Unavailable while the camera holds none.
+    """
+
+    _attr_translation_key = "lullaby_recording"
+    _attr_icon = "mdi:account-voice"
+    _preset = False
+
+    @property
+    def available(self) -> bool:
+        return super().available and bool(self.options)
 
 
 class AventPlayModeSelect(CoordinatorEntity, SelectEntity):

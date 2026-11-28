@@ -101,6 +101,11 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
         # SenseIQ nightly sleep summary (cloud aggregate), decoded in senseiq.py.
         self.sleep_day: dict | None = None
         self._sleep_day_refreshed_at = None
+        # This camera's lullabies with their ids, from the cloud; see audio.py.
+        # None until the first fetch succeeds, and the select falls back to
+        # the built-in id blocks meanwhile.
+        self.catalogue: list[audio.Track] | None = None
+        self._catalogue_refreshed_at = None
         self._cloud_poll_paused = False
         # Set while a live LAN session stands in for a failing cloud poll.
         self._cloud_failing = False
