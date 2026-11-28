@@ -82,6 +82,12 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
         self.api = api
         self.camera_id = camera_id
         self.camera_name = camera_name
+        # Set by async_setup_entry once all cameras are known (const.rtsp_paths):
+        # the bridge's path for this camera and the name the device shows, which
+        # differ from camera_name only for cameras that share a path (their name
+        # after sanitizing).
+        self.rtsp_path: str | None = None
+        self.display_name = camera_name
         self.device_info: dict = {}
         self.rssi: int | None = None
         self._local_key = local_key
@@ -351,7 +357,11 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
             optimistic[DPS_LULLABY_STATE] = LULLABY_STATE_MAP[lullaby_cmd]
         if extra:
             optimistic.update(extra)
-        self.async_set_updated_data({**self.data, **optimistic})
+        # Not async_set_updated_data: that also plans the next poll a whole
+        # interval out, so commands closer together than the poll interval
+        # postponed the poll and the alerts only it brings (see _show_lan_state).
+        self.data = {**self.data, **optimistic}
+        self.async_update_listeners()
 
     async def set_dps(self, dps: dict, *, optimistic: dict | None = None) -> dict:
         """Send a DPS command, over the LAN when there is a session for it.
@@ -367,6 +377,9 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
 
         `optimistic` carries values the monitor reports back under another key
         than the one written, such as the lullaby track in DPS 248.
+
+        The mirror is skipped while the last cloud poll failed, and a mirror
+        that fails cannot fail a command the LAN already delivered.
         """
         local_only = self.cloud_poll_pausable
         if self._lan_client and self._lan_client.connected:
@@ -374,8 +387,8 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
             if result:
                 _LOGGER.debug("DPS sent via LAN for %s: %s", self.camera_name, dps)
                 self._apply_optimistic(dps, optimistic)
-                if not local_only and mirror_dps_to_cloud(dps):
-                    with contextlib.suppress(TuyaAPIError):
+                if not local_only and mirror_dps_to_cloud(dps) and not self._cloud_failing:
+                    with contextlib.suppress(TuyaAPIError, aiohttp.ClientError, TimeoutError, ValueError):
                         await self.api.set_dps(self.camera_id, dps)
                 return result
         self._apply_optimistic(dps, optimistic)
@@ -601,19 +614,26 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
         The maintainer's rule is LAN whenever possible: temperature and the
         controls keep working during a cloud outage, and the failure is logged
         once when it starts rather than on every poll. A refused session still
-        starts the reauth flow, once, as Home Assistant would.
+        starts the reauth flow, once, as Home Assistant would, and says so in
+        its own warning.
         """
         if isinstance(err, ConfigEntryAuthFailed) and not self._reauth_requested:
             self._reauth_requested = True
             if entry := getattr(self, "config_entry", None):
                 entry.async_start_reauth(self.hass)
+            self._cloud_failing = True
+            _LOGGER.warning(
+                "Tuya session for %s is no longer valid (%s); asking to log in again, "
+                "its LAN session keeps it available meanwhile", self.camera_name, err,
+            )
+            return
         if self._cloud_failing:
             _LOGGER.debug("Cloud for %s still failing: %s", self.camera_name, err)
             return
         self._cloud_failing = True
         _LOGGER.warning(
             "Cloud for %s failed (%s); its LAN session keeps it available until the cloud answers again",
-            self.camera_name, err,
+            self.camera_name, str(err) or type(err).__name__,
         )
 
     async def _poll_cloud(self) -> dict:

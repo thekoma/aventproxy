@@ -356,6 +356,25 @@ class TestPushesLeaveThePollAlone:
         assert coordinator.data["246"] == "playing"
         assert coordinator.scheduled_for == due
 
+    def test_commands_in_quick_succession_do_not_delay_it(self, make):
+        # Commands closer together than the poll interval: each echo moved the poll out.
+        coordinator = make(3.3)
+        clock, due = self._scheduled(coordinator)
+        for second in range(1, 30):
+            clock[0] = second
+            asyncio.run(coordinator.set_dps({"209": second}))
+        assert coordinator.scheduled_for == due
+        assert coordinator.data["209"] == 29
+        assert coordinator.listener_updates == 29
+
+    def test_a_command_echo_does_not_end_a_failed_poll(self, make):
+        # Without a session the command only went to the cloud: nothing proves it is back.
+        coordinator = make(None)
+        coordinator.last_update_success = False
+        asyncio.run(coordinator.set_dps({"138": True}))
+        assert coordinator.data["138"] is True
+        assert coordinator.last_update_success is False
+
     def test_a_push_restores_availability_after_a_failed_poll(self, make):
         # A push proves the LAN session is live (round 3: LAN whenever possible).
         coordinator = make(3.3)
@@ -438,6 +457,17 @@ class TestCloudFailureBehindALanSession:
         for _ in range(3):
             assert asyncio.run(coordinator._async_update_data()) == STATE
         assert coordinator.config_entry.reauths == 1
+
+    def test_a_refused_session_says_so_in_one_warning(self, make, caplog):
+        caplog.set_level("DEBUG")
+        coordinator = make(3.3)
+        coordinator.config_entry = FakeEntry()
+        coordinator.api.device_error = self._module(coordinator).TuyaAPIError("SID_INVALID", "session invalid")
+        for _ in range(3):
+            asyncio.run(coordinator._async_update_data())
+        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert len(warnings) == 1
+        assert "Tuya session for Nursery is no longer valid" in warnings[0]
 
     def test_without_a_lan_session_the_failure_raises_as_before(self, make, caplog):
         caplog.set_level("DEBUG")
@@ -689,3 +719,183 @@ class TestDeafAlertsReadUnavailable:
         alerts = self._alerts(binary, coordinator)
         self._refresh(coordinator)
         assert not any(alert.available for alert in alerts)
+
+
+class TestPushedAlarmsFireWhateverTheClock:
+    """A DPS 212 record the LAN pushes fires the sensors, even stamped long ago."""
+
+    @staticmethod
+    def _record(command, stamp=1.0):
+        import base64
+        import json
+
+        payload = {"v": "4.0", "cmd": command, "alarm": True, "time": stamp}
+        return base64.b64encode(json.dumps(payload).encode()).decode()
+
+    def _sensors(self, binary, coordinator):
+        return (
+            binary.AventMotionDetected(coordinator, "cam"),
+            binary.AventSoundDetected(coordinator, "cam"),
+            binary.AventCryDetected(coordinator, "cam"),
+        )
+
+    def test_a_pushed_motion_record_fires_motion(self, make, platforms):
+        binary, _ = platforms
+        coordinator = make(3.4, data={"138": False})
+        motion, sound, cry = self._sensors(binary, coordinator)
+        coordinator._on_lan_dps_update({"212": self._record("ipc_motion")})
+        assert (motion._motion_reported(), sound._sound_reported(), cry._cry_reported()) == (
+            True, False, False,
+        )
+
+    def test_a_pushed_cry_record_fires_sound_and_crying(self, make, platforms):
+        binary, _ = platforms
+        coordinator = make(3.4, data={"138": False})
+        motion, sound, cry = self._sensors(binary, coordinator)
+        coordinator._on_lan_dps_update({"212": self._record("ipc_baby_cry")})
+        assert (motion._motion_reported(), sound._sound_reported(), cry._cry_reported()) == (
+            False, True, True,
+        )
+
+    def test_the_same_record_in_a_baseline_fires_nothing(self, make, platforms):
+        binary, _ = platforms
+        coordinator = make(3.4, data={"138": False})
+        sensors = self._sensors(binary, coordinator)
+        coordinator._on_lan_dps_update({"212": self._record("ipc_baby_cry")}, True)
+        motion, sound, cry = sensors
+        assert not any((motion._motion_reported(), sound._sound_reported(), cry._cry_reported()))
+
+    def test_a_push_without_212_does_not_refire_an_old_record(self, make, platforms):
+        binary, _ = platforms
+        coordinator = make(3.4, data={"138": False, "212": self._record("ipc_baby_cry")})
+        _, sound, cry = self._sensors(binary, coordinator)
+        coordinator._on_lan_dps_update({"207": 2400})
+        assert not sound._sound_reported()
+        assert not cry._cry_reported()
+
+    @pytest.mark.parametrize(("command", "fires"), [
+        ("ipc_motion", (True, False, False)),
+        ("ipc_baby_cry", (False, True, True)),
+    ])
+    def test_a_record_the_poll_dropped_as_stale_does_not_fire_when_pushed(
+        self, make, platforms, command, fires
+    ):
+        import time
+
+        now = time.time()
+        late = self._record(command, now - 3600)
+
+        class LateAlarmApi(FakeApi):
+            async def get_device(self, dev_id):
+                return {"dps": {"138": False, "212": late}}
+
+        binary, _ = platforms
+        coordinator = make(None, data={"138": False}, api=LateAlarmApi())
+        motion, sound, cry = self._sensors(binary, coordinator)
+
+        def reported():
+            return (motion._motion_reported(), sound._sound_reported(), cry._cry_reported())
+
+        # The sensors acted on an earlier alarm.
+        coordinator._on_lan_dps_update({"212": self._record(command, now - 7200)})
+        assert reported() == fires
+        # With the LAN session down, a poll brings a later alarm an hour late.
+        coordinator.data = asyncio.run(coordinator._async_update_data())
+        assert coordinator.data["212"] == late
+        assert reported() == (False, False, False)
+        # The session returns and hands that same record over as a push.
+        coordinator._lan_client = FakeLan(3.4)
+        coordinator._on_lan_dps_update({"212": late})
+        assert reported() == (False, False, False)
+
+    @pytest.mark.parametrize("cloud_age", [86_400, None])
+    def test_a_query_answer_handed_over_as_a_push_is_judged_by_its_age(
+        self, make, platforms, cloud_age
+    ):
+        """tinytuya took a SenseIQ push for the baseline; the full answer follows as a push."""
+        import time
+
+        now = time.time()
+        cloud = {"138": False}
+        if cloud_age is not None:
+            cloud["212"] = self._record("ipc_baby_cry", now - cloud_age)
+        binary, _ = platforms
+        coordinator = make(3.4, data=cloud)
+        motion, sound, cry = self._sensors(binary, coordinator)
+
+        def reported():
+            return (motion._motion_reported(), sound._sound_reported(), cry._cry_reported())
+
+        # Home Assistant restarted: the sensors first see the cloud's state.
+        assert reported() == (False, False, False)
+        coordinator._on_lan_dps_update({"3": '{"r":"b","br":20}'}, True)
+        assert reported() == (False, False, False)
+        # The answer to the query: the whole state, 37 keys as an SCD973/26 sent,
+        # with an alarm record an hour old.
+        answer = {str(code): 0 for code in range(100, 136)}
+        answer["212"] = self._record("ipc_baby_cry", now - 3600)
+        assert len(answer) == 37
+        coordinator._on_lan_dps_update(answer)
+        assert reported() == (False, False, False)
+        # A fresh record in such a frame still fires, as it would on a poll.
+        answer["212"] = self._record("ipc_baby_cry", now - 5)
+        coordinator._on_lan_dps_update(answer)
+        assert reported() == (False, True, True)
+
+    @pytest.mark.parametrize("pushed_again", [True, False])
+    def test_a_record_from_a_clock_that_ran_ahead_fires_once(
+        self, make, platforms, pushed_again
+    ):
+        import time
+
+        now = time.time()
+        ahead = self._record("ipc_baby_cry", now + 3600)
+        binary, _ = platforms
+        coordinator = make(3.4, data={"138": False})
+        motion, sound, cry = self._sensors(binary, coordinator)
+
+        def reported():
+            return (motion._motion_reported(), sound._sound_reported(), cry._cry_reported())
+
+        coordinator._on_lan_dps_update({"212": ahead})
+        assert reported() == (False, True, True)
+        # The clock is right again: a later alarm, stamped earlier, still fires.
+        coordinator._on_lan_dps_update({"212": self._record("ipc_baby_cry", now)})
+        assert reported() == (False, True, True)
+        # The first record turns up again, pushed or in the polled state.
+        if pushed_again:
+            coordinator._on_lan_dps_update({"212": ahead})
+        else:
+            coordinator.data = {**coordinator.data, "212": ahead}
+        assert reported() == (False, False, False)
+
+
+class TestAMirrorCannotFailADeliveredCommand:
+    """A command the LAN delivered stays delivered when the cloud cannot take its mirror."""
+
+    def test_a_command_is_not_mirrored_while_the_cloud_poll_fails(self, make):
+        coordinator = make(3.3, api=FakeApi(device_error=aiohttp.ClientError("cloud down")))
+        asyncio.run(coordinator._async_update_data())
+        asyncio.run(coordinator.set_dps({"138": True}))
+        assert coordinator._lan_client.sent == [{"138": True}]
+        assert coordinator.api.published == []
+
+    @pytest.mark.parametrize(
+        "error", [aiohttp.ClientConnectionError("cloud down"), TimeoutError(), ValueError("not JSON")]
+    )
+    def test_a_mirror_that_cannot_reach_the_cloud_leaves_the_command_delivered(self, make, error):
+        class UnreachableApi(FakeApi):
+            async def set_dps(self, dev_id, dps):
+                raise error
+
+        coordinator = make(3.3, api=UnreachableApi())
+        assert asyncio.run(coordinator.set_dps({"138": True})) == {"success": True}
+        assert coordinator._lan_client.sent == [{"138": True}]
+
+    def test_a_timeout_names_itself_in_the_outage_warning(self, make, caplog):
+        # str(TimeoutError()) is empty, which logged "failed ()".
+        coordinator = make(3.3, api=FakeApi(device_error=TimeoutError()))
+        asyncio.run(coordinator._async_update_data())
+        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert len(warnings) == 1
+        assert "failed (TimeoutError)" in warnings[0]
