@@ -22,6 +22,7 @@ from events import (
     motion_event_timestamp,
     poll_should_stay_fast,
     pushed_alarm_record,
+    pushed_decibel_event,
     sound_event_timestamp,
 )
 
@@ -330,3 +331,25 @@ class TestAlertSelection:
 
     def test_without_a_partner_the_write_is_what_it_always_was(self):
         assert alert_selection("134", None) == {"134": True}
+
+
+class TestPushedDecibelEvent:
+    """DPS 141 in a LAN push: `decibel_upload` on the SCD973 family, "1" on the SCD860 (#59)."""
+
+    def test_decibel_upload_fires_in_any_frame(self):
+        full = {str(key): 0 for key in range(200, 212)} | {"141": "decibel_upload"}
+        assert pushed_decibel_event({"141": "decibel_upload"}, "141")
+        assert pushed_decibel_event(full, "141")
+
+    def test_one_fires_only_in_a_small_push(self):
+        full = {str(key): 0 for key in range(200, 212)} | {"141": "1"}
+        assert pushed_decibel_event({"141": "1"}, "141")
+        assert pushed_decibel_event({"141": "1", "207": 1970}, "141")
+        assert not pushed_decibel_event(full, "141")
+
+    def test_other_values_and_no_push_fire_nothing(self):
+        assert not pushed_decibel_event({"141": "0"}, "141")
+        assert not pushed_decibel_event({"141": ""}, "141")
+        assert not pushed_decibel_event({"207": 1970}, "141")
+        assert not pushed_decibel_event({}, "141")
+        assert not pushed_decibel_event(None, "141")

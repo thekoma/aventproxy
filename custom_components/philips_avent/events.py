@@ -145,6 +145,21 @@ def pushed_alarm_record(fresh_dps: dict | None, key: str) -> bool:
     return bool(fresh_dps) and key in fresh_dps and len(fresh_dps) < FULL_STATE_MIN_KEYS
 
 
+def pushed_decibel_event(fresh_dps: dict | None, key: str) -> bool:
+    """Whether a LAN push says, in the decibel DPS `key`, that a noise was heard.
+
+    The SCD973 and SCD923 family push `decibel_upload`, which no state frame
+    carries. The SCD860 pushes "1" for each noise but also keeps "1" there as
+    state (#59), so its value counts only in a push too small to be the state.
+    """
+    if not fresh_dps:
+        return False
+    value = fresh_dps.get(key)
+    if value == "decibel_upload":
+        return True
+    return value == "1" and len(fresh_dps) < FULL_STATE_MIN_KEYS
+
+
 def alarm_fires(
     timestamp: float | None,
     last_seen: float | None,

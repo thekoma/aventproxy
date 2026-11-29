@@ -330,7 +330,7 @@ func TestLANSourceStopDuringStart(t *testing.T) {
 
 // The client speaks the protocol the integration published for the monitor.
 func TestLANSourcePassesTheProtocol(t *testing.T) {
-	for protocol, want := range map[string]lan.Version{"3.4": lan.V34, "3.5": lan.V35} {
+	for protocol, want := range map[string]lan.Version{"3.3": lan.V33, "3.4": lan.V34, "3.5": lan.V35} {
 		fake := &fakeLANClient{start: func(*fakeLANClient) error { return errors.New("stop here") }}
 		rf := NewRTPForwarder()
 		src := NewLANSource("dev1", "Nursery", "uid1", LANTarget{LocalKey: "lk", Password: "pw", IP: "192.0.2.10", Protocol: protocol}, rf)
@@ -343,5 +343,15 @@ func TestLANSourcePassesTheProtocol(t *testing.T) {
 		if fake.cfg.Version != want {
 			t.Errorf("protocol %q: client speaks %v, want %v", protocol, fake.cfg.Version, want)
 		}
+	}
+}
+
+// The LAN path asks for 1080p, the imm path for what the app asks.
+func TestLANSourceAsksForHD(t *testing.T) {
+	fake := &fakeLANClient{start: func(*fakeLANClient) error { return errors.New("stop here") }}
+	src, _ := newTestLANSource(t, fake)
+	_ = src.Start(context.Background())
+	if fake.cfg.Clarity != lan.ClarityHD {
+		t.Fatalf("clarity %d, want ClarityHD", fake.cfg.Clarity)
 	}
 }

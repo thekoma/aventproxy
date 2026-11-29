@@ -762,6 +762,34 @@ class TestPushedAlarmsFireWhateverTheClock:
             False, True, True,
         )
 
+    def test_a_pushed_decibel_one_fires_sound(self, make, platforms):
+        # Issue #59: an SCD860 pushes DPS 141 as "1" for each noise it hears,
+        # where the SCD973 family pushes "decibel_upload".
+        binary, _ = platforms
+        coordinator = make(3.3, data={"138": False, "141": "1"})
+        motion, sound, cry = self._sensors(binary, coordinator)
+        coordinator._on_lan_dps_update({"141": "1"})
+        assert (motion._motion_reported(), sound._sound_reported(), cry._cry_reported()) == (
+            False, True, False,
+        )
+
+    def test_decibel_one_in_a_full_state_frame_fires_nothing(self, make, platforms):
+        # The SCD860 keeps "1" in DPS 141 as state, so a frame that carries the
+        # whole state (a baseline answer taken for a push) is not a noise.
+        binary, _ = platforms
+        coordinator = make(3.4, data={"138": False})
+        _, sound, _ = self._sensors(binary, coordinator)
+        frame = {str(key): 0 for key in range(200, 210)} | {"141": "1"}
+        coordinator._on_lan_dps_update(frame)
+        assert not sound._sound_reported()
+
+    def test_a_push_without_141_does_not_refire_decibel_one(self, make, platforms):
+        binary, _ = platforms
+        coordinator = make(3.3, data={"138": False, "141": "1"})
+        _, sound, _ = self._sensors(binary, coordinator)
+        coordinator._on_lan_dps_update({"207": 1970})
+        assert not sound._sound_reported()
+
     def test_the_same_record_in_a_baseline_fires_nothing(self, make, platforms):
         binary, _ = platforms
         coordinator = make(3.4, data={"138": False})

@@ -109,16 +109,25 @@ LULLABY_CATALOGUE = (
     ("Night-time Nature", "nature_sounds"),
     ("Rain Shower", "nature_sounds"),
 )
-# First id of each block the catalogue is published under. Units of the same
-# product (kzm54lhabeeucq5a) report different blocks: the original SCD973 uses
+# Each block the catalogue is published under, as (id of the first track, step):
+# track `index` has the id `first + step * index`. Units of the same product
+# (kzm54lhabeeucq5a) report different blocks: the original SCD973 uses
 # 3542154-3542168, a unit on firmware 1.1.12 uses 12072916-12072930 (issue #91),
 # an SCD923 on firmware 1.4.0 uses 3219038-3219052 (issue #93), an SCD953P on
-# firmware 2.4.1 uses 12552458-12552472 (PR #116).
+# firmware 2.4.1 uses 12552458-12552472 (PR #116). A unit of another product,
+# 7d9t0rygsm7ztnww, on firmware 1.4.0 numbers the same catalogue backwards, from
+# 18768536 for the first track down to 18768522 for the last (issue #189).
 # A camera ignores DPS 202 with an id outside its own block and keeps playing.
-LULLABY_BLOCK_STARTS = (3542154, 12072916, 3219038, 12552458)
+LULLABY_BLOCKS = (
+    (3542154, 1),
+    (12072916, 1),
+    (3219038, 1),
+    (12552458, 1),
+    (18768536, -1),
+)
 LULLABY_TRACK_MAP = {
-    start + index: track
-    for start in LULLABY_BLOCK_STARTS
+    first + step * index: track
+    for first, step in LULLABY_BLOCKS
     for index, track in enumerate(LULLABY_CATALOGUE)
 }
 # Next and Prev move relative to the current track, so delivering one twice
@@ -200,13 +209,13 @@ def lullaby_track_id(name: str, current_id: int | None) -> int | None:
     """
     if name not in LULLABY_TRACKS:
         return None
-    start = LULLABY_BLOCK_STARTS[0]
+    first, step = LULLABY_BLOCKS[0]
     if isinstance(current_id, int):
-        for block in LULLABY_BLOCK_STARTS:
-            if block <= current_id < block + len(LULLABY_CATALOGUE):
-                start = block
+        for block_first, block_step in LULLABY_BLOCKS:
+            if 0 <= (current_id - block_first) * block_step < len(LULLABY_CATALOGUE):
+                first, step = block_first, block_step
                 break
-    return start + LULLABY_TRACKS.index(name)
+    return first + step * LULLABY_TRACKS.index(name)
 
 
 def mirror_dps_to_cloud(dps: dict) -> bool:
