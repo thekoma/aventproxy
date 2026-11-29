@@ -33,6 +33,7 @@ from .events import (
     cry_event_timestamp,
     motion_event_timestamp,
     pushed_alarm_record,
+    pushed_decibel_event,
     sound_event_timestamp,
 )
 
@@ -272,10 +273,10 @@ class AventBabyMoving(CoordinatorEntity, BinarySensorEntity):
 class AventSoundDetected(CoordinatorEntity, BinarySensorEntity):
     """Sound alerts, from whichever DPS the monitor reports them on.
 
-    Same split as motion: DPS 141 set to `decibel_upload` on the SCD973 and
-    SCD923 family, and the timestamped DPS 212 alarm record on the SCD951 and
-    SCD953 family, which names a noise alert `ipc_bang` (#42). Auto-clears after
-    ALERT_CLEAR_SECONDS.
+    Same split as motion: a push of DPS 141, `decibel_upload` on the SCD973 and
+    SCD923 family and "1" on the SCD860 (#59), and the timestamped DPS 212 alarm
+    record on the SCD951 and SCD953 family, which names a noise alert `ipc_bang`
+    (#42). Auto-clears after ALERT_CLEAR_SECONDS.
     """
 
     _attr_has_entity_name = True
@@ -319,7 +320,7 @@ class AventSoundDetected(CoordinatorEntity, BinarySensorEntity):
         # No sound-switch check, unlike motion: that one exists because DPS 250
         # also fires on sound-only triggers (a3c554c). Nothing like it has been
         # seen for DPS 141, which the monitor does not raise with sound off.
-        if fresh_dps and fresh_dps.get(DPS_DECIBEL_EVENT) == "decibel_upload":
+        if pushed_decibel_event(fresh_dps, DPS_DECIBEL_EVENT):
             return True
 
         dps = self.coordinator.data or {}
