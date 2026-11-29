@@ -37,13 +37,15 @@ class FakeLan:
         self.delivered = delivered
         self.sent: list[dict] = []
         self.repeatable: list[bool] = []
+        self.confirm_keys: list[tuple] = []
         self.keys: list[str] = []
         self.ip = "10.0.0.7"
 
     def set_local_key(self, key):
         self.keys.append(key)
 
-    async def set_dps(self, dps, *, repeatable=True):
+    async def set_dps(self, dps, *, repeatable=True, confirm_keys=()):
+        self.confirm_keys.append(tuple(confirm_keys))
         self.sent.append(dps)
         self.repeatable.append(repeatable)
         return {"success": True} if self.delivered else None
@@ -112,6 +114,12 @@ class TestCommands:
         assert coordinator.api.published == []
         # And tells the LAN client a step must not be sent twice.
         assert coordinator._lan_client.repeatable == [False]
+
+    def test_the_key_a_value_is_reported_under_confirms_its_lan_write(self, make):
+        # The monitor answers a track pick in DPS 248, not in the 202 written.
+        coordinator = make(3.5)
+        asyncio.run(coordinator.set_dps({"202": "pick"}, optimistic={"248": "track"}))
+        assert coordinator._lan_client.confirm_keys == [("248",)]
 
     def test_absolute_values_may_be_sent_again(self, make):
         coordinator = make(3.3)
