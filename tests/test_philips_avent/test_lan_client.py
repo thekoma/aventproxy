@@ -492,3 +492,151 @@ class TestBaselineOnlyOnAKeyedSession:
         asyncio.run(client._run())
         assert device.status_calls == queries
         assert published == ([({"207": 2500}, True)] if queries else [])
+
+
+class SessionDevice(FakeDevice):
+    """The listener's held session: writes land on its socket, without tinytuya's retries."""
+
+    def __init__(self, *args, events=None, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.frames: list[tuple[str, object]] = []
+        self.events = events if events is not None else []
+        self.echo = None  # set to (key, value) -> None to answer like the monitor
+        self.fail_sends = False
+        self.send_attempts = 0
+        self.socket = self
+
+    def generate_payload(self, command, data):
+        return command, data
+
+    def _encode_message(self, payload):
+        return payload
+
+    def sendall(self, frame):
+        self.send_attempts += 1
+        if self.fail_sends:
+            raise OSError("broken pipe")
+        _command, data = frame
+        ((key, value),) = data.items()
+        self.frames.append((key, value))
+        self.events.append(("send", key))
+        if self.echo:
+            self.echo(key, value)
+
+
+class TestWritesOnTheHeldSession:
+    """From 3.4 up a command goes over the listener's session, not a second one (#189)."""
+
+    @pytest.fixture(autouse=True)
+    def _control(self, lan, monkeypatch):
+        monkeypatch.setattr(lan.tinytuya, "CONTROL", 7, raising=False)
+        monkeypatch.setattr(lan, "SESSION_WRITE_CONFIRM_SECONDS", 0.05)
+
+    def _session(self, lan, version=3.5):
+        client = make_client(lan)
+        client._ip, client._version = "10.0.0.7", version
+        client._device = SessionDevice("dev", "10.0.0.7", "key", version)
+        client.connected = True
+        client._exchanged = True
+        return client
+
+    @staticmethod
+    def _echo(client):
+        def echo(key, value):
+            client._device.events.append(("push", key))
+            client._publish({key: value})
+        return echo
+
+    @staticmethod
+    def _short_lived():
+        return [d for d in FakeDevice.instances if not isinstance(d, SessionDevice)]
+
+    def test_a_monitor_refusing_a_second_session_still_gets_the_command(self, lan):
+        # The #189 monitor answers 914 on a second keyed socket; its own session works.
+        client = self._session(lan)
+        client._device.echo = self._echo(client)
+        FakeDevice.write_results = [{"Error": "Check device key or version", "Err": "914"}]
+        assert asyncio.run(client.set_dps({"138": True})) == {"success": True}
+        assert client._device.frames == [("138", True)]
+        assert self._short_lived() == []
+
+    def test_values_wait_for_each_report_in_order(self, lan):
+        # The partner switch must land before the one turned on (alert_selection).
+        client = self._session(lan)
+        client._device.echo = self._echo(client)
+        assert asyncio.run(client.set_dps({"134": False, "139": True})) == {"success": True}
+        assert client._device.events == [("send", "134"), ("push", "134"), ("send", "139"), ("push", "139")]
+
+    def test_a_track_pick_is_confirmed_by_the_key_the_monitor_reports_it_under(self, lan):
+        # The monitor answers a write of 202 in DPS 248 (select.py, `optimistic`).
+        client = self._session(lan)
+
+        def echo(key, value):
+            client._publish({"248": "track"} if key == "202" else {key: value})
+
+        client._device.echo = echo
+        result = asyncio.run(client.set_dps({"202": "pick", "201": "play"}, confirm_keys=("248",)))
+        assert result == {"success": True}
+        assert client._device.frames == [("202", "pick"), ("201", "play")]
+        assert self._short_lived() == []
+
+    def test_an_unreported_value_goes_the_old_way_and_the_session_stops_trying(self, lan):
+        client = self._session(lan)
+        assert asyncio.run(client.set_dps({"138": True})) == {"success": True}
+        assert client._device.frames == [("138", True)]
+        assert self._short_lived()[-1].written == [("138", True)]
+        # The rest of this session's commands skip the wait.
+        asyncio.run(client.set_dps({"158": 50}))
+        assert client._device.frames == [("138", True)]
+        assert self._short_lived()[-1].written == [("158", 50)]
+
+    def test_a_baseline_does_not_confirm_a_write(self, lan):
+        client = self._session(lan)
+        client._device.echo = lambda key, value: client._publish({key: value}, baseline=True)
+        asyncio.run(client.set_dps({"138": True}))
+        assert client._device.frames == [("138", True)]
+        assert self._short_lived()[-1].written == [("138", True)]
+
+    def test_a_step_goes_on_the_session_only_once_it_confirmed_a_write(self, lan):
+        client = self._session(lan)
+        asyncio.run(client.set_dps({"201": "next"}, repeatable=False))
+        assert client._device.frames == []
+        assert self._short_lived()[-1].nowait == [True]
+        client._device.echo = self._echo(client)
+        asyncio.run(client.set_dps({"138": True}))
+        client._device.echo = None
+        before = len(FakeDevice.instances)
+        assert asyncio.run(client.set_dps({"201": "next"}, repeatable=False)) == {"success": True}
+        assert client._device.frames == [("138", True), ("201", "next")]
+        assert len(FakeDevice.instances) == before
+
+    def test_a_write_the_socket_refuses_goes_the_old_way_and_keeps_the_session(self, lan):
+        client = self._session(lan)
+        session = client._device
+        session.fail_sends = True
+        assert asyncio.run(client.set_dps({"138": True})) == {"success": True}
+        assert session.send_attempts == 1 and session.frames == []
+        assert self._short_lived()[-1].written == [("138", True)]
+        assert client._device is session and not session.closed
+
+    def test_only_a_keyed_session_carries_commands(self, lan):
+        # A 3.3 monitor takes the short socket (Andrea's SCD973), so it keeps it.
+        for version, on_session in ((3.5, [("138", True)]), (3.3, [])):
+            FakeDevice.instances = []
+            client = self._session(lan, version)
+            client._device.echo = self._echo(client)
+            asyncio.run(client.set_dps({"138": True}))
+            assert client._device.frames == on_session, version
+            assert len(self._short_lived()) == (0 if on_session else 1), version
+
+    def test_the_keep_alive_never_shares_the_socket_with_a_write(self, lan):
+        import threading
+
+        client = self._session(lan)
+        done = threading.Event()
+        with client._write_lock:
+            worker = threading.Thread(target=lambda: (client._send_heartbeat(), done.set()))
+            worker.start()
+            assert not done.wait(0.05)
+        worker.join(1)
+        assert done.is_set()

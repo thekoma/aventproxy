@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import threading
 import time
 from collections.abc import Callable
 from typing import Any
@@ -32,6 +33,10 @@ _LOGGER = logging.getLogger(__name__)
 
 SOCKET_TIMEOUT = 5
 SCAN_MAXRETRY = 5
+# How long a write on the held session waits for the monitor to report the data
+# point back on it (an SCD973 reported a night light write within 40 ms). Without
+# that report the command goes over a separate connection, then the cloud.
+SESSION_WRITE_CONFIRM_SECONDS = 3.0
 # The listener restarted after an unexpected error (see _run): of the failures
 # in a row, the first LISTENER_WARNINGS are logged (the first with its
 # traceback), the rest at debug. A run of LISTENER_STEADY seconds before a
@@ -77,6 +82,13 @@ class TuyaLANClient:
         # Whether "not found on LAN" was logged since the camera was last
         # connected: once at warning, then at debug, not every round.
         self._missing_reported = False
+        # Writes on the held session (`_write_on_session`): the lock keeps a
+        # command and the listener's own sends off the socket at the same time,
+        # the waiters hear the monitor report a written key, and the flag says
+        # whether this session confirmed a write (True) or ignored one (False).
+        self._write_lock = threading.Lock()
+        self._push_waiters: list[tuple[frozenset[str], asyncio.Future]] = []
+        self._session_writes: bool | None = None
 
     @property
     def ip(self) -> str | None:
@@ -150,6 +162,7 @@ class TuyaLANClient:
             self._device = None
         self.connected = False
         self._exchanged = False
+        self._session_writes = None
 
     async def _discover_device(self) -> tuple[str | None, float | None]:
         """Find the monitor on the LAN, keeping the protocol version it announces."""
@@ -273,7 +286,8 @@ class TuyaLANClient:
         reading tinytuya's raw messages for their command.
         """
         try:
-            result = self._device.status()
+            with self._write_lock:
+                result = self._device.status()
         except Exception as ex:  # noqa: BLE001 - tinytuya raises socket and decode errors alike
             _LOGGER.debug("LAN baseline query failed: %s", ex)
             return None
@@ -311,6 +325,18 @@ class TuyaLANClient:
             self._on_dps_update(dps, baseline)
         except Exception:
             _LOGGER.exception("Error in DPS %s callback", "baseline" if baseline else "update")
+        if not baseline:
+            self._confirm_writes(dps)
+
+    def _confirm_writes(self, dps: dict[str, Any]) -> None:
+        """Wake the writes waiting for one of these keys, on the event loop.
+
+        A baseline does not count: it carries every key whatever was written.
+        """
+        reported = set(dps)
+        for keys, waiter in self._push_waiters:
+            if not waiter.done() and keys & reported:
+                waiter.set_result(True)
 
     def _send_heartbeat(self) -> tuple[bool, dict[str, Any] | None]:
         """Ping the device on the persistent socket.
@@ -329,7 +355,8 @@ class TuyaLANClient:
         camera did not answer is a failure (`heartbeat_outcome`).
         """
         try:
-            result = self._device.heartbeat(nowait=False)
+            with self._write_lock:
+                result = self._device.heartbeat(nowait=False)
         except Exception as ex:  # noqa: BLE001 - any failure here means the socket is unusable
             _LOGGER.debug("LAN heartbeat failed (%s)", ex)
             return False, None
@@ -452,12 +479,18 @@ class TuyaLANClient:
                 last_data = now
                 failures = 0
 
-    async def set_dps(self, dps: dict, *, repeatable: bool = True) -> dict | None:
-        """Send DPS command via a temporary LAN connection.
+    async def set_dps(
+        self, dps: dict, *, repeatable: bool = True, confirm_keys: tuple[str, ...] = ()
+    ) -> dict | None:
+        """Send DPS command over the LAN.
 
-        Uses a separate short-lived socket so the persistent listener
-        is never disrupted. Sends each value individually, in order — the
-        device ignores batched commands for certain codes (e.g. 201 + 202).
+        From 3.4 up it goes over the listener's session first
+        (`_write_on_session`); `confirm_keys` are keys the monitor may report
+        the change under besides the ones written. Otherwise, and whenever that
+        does not work, a separate short-lived socket carries it, so the
+        persistent listener is never disrupted. Sends each value individually,
+        in order — the device ignores batched commands for certain codes
+        (e.g. 201 + 202).
 
         None when the command did not reach the monitor, so the caller can
         send it through the cloud instead; `repeatable` decides how an
@@ -471,6 +504,8 @@ class TuyaLANClient:
         """
         if not self._ip:
             return None
+        if await self._write_on_session(dps, repeatable=repeatable, confirm_keys=confirm_keys):
+            return {"success": True}
 
         def _send() -> dict | None:
             d = tinytuya.Device(
@@ -498,6 +533,72 @@ class TuyaLANClient:
             _LOGGER.warning("LAN command did not reach the monitor: %s", refused.get("Error"))
             return None
         return {"success": True}
+
+    async def _write_on_session(
+        self, dps: dict, *, repeatable: bool, confirm_keys: tuple[str, ...]
+    ) -> bool:
+        """Send a command over the session the listener holds, from 3.4 up.
+
+        A monitor can refuse a second keyed session while the listener holds
+        one: every write over a short-lived socket then came back 914 and went
+        through the cloud, which is gone in the very case the LAN is for (#189).
+        A value counts as delivered once the monitor reports one of its keys
+        back on the session; without that it goes the old way, which repeats it
+        harmlessly, and the rest of this session's values go there directly.
+        Each value waits for its report before the next is sent, so their order
+        holds. A step is sent here only once the session has confirmed a write,
+        and without waiting, since it must not go out twice (#91).
+        """
+        device = self._device
+        if device is None or not self.proven or not keyed_protocol(self._version):
+            return False
+        if self._session_writes is False or (not repeatable and self._session_writes is not True):
+            return False
+        loop = asyncio.get_running_loop()
+        for key, value in dps.items():
+            entry = None
+            if repeatable:
+                entry = (frozenset({key, *confirm_keys}), loop.create_future())
+                self._push_waiters.append(entry)
+            try:
+                if not await self._hass.async_add_executor_job(self._send_on_session, device, key, value):
+                    return False
+                if entry is None:
+                    continue
+                try:
+                    await asyncio.wait_for(entry[1], SESSION_WRITE_CONFIRM_SECONDS)
+                except TimeoutError:
+                    if self._device is device:
+                        self._session_writes = False
+                    _LOGGER.debug(
+                        "Monitor %s did not report DPS %s back on its LAN session; "
+                        "sending this session's commands over a separate connection",
+                        self._device_id, key,
+                    )
+                    return False
+            finally:
+                if entry is not None:
+                    self._push_waiters.remove(entry)
+                    entry[1].cancel()
+        if repeatable and self._device is device:
+            self._session_writes = True
+        return True
+
+    def _send_on_session(self, device: tinytuya.Device, key: str, value: Any) -> bool:
+        """Write one data point on the held socket, without tinytuya's retries.
+
+        tinytuya's own send reopens and renegotiates the socket after an error,
+        which would replace the listener's session under it. Here a failure
+        only reports False and leaves the session to the listener.
+        """
+        with self._write_lock:
+            try:
+                payload = device.generate_payload(tinytuya.CONTROL, {key: value})
+                device.socket.sendall(device._encode_message(payload))
+            except Exception as ex:  # noqa: BLE001 - a write that failed goes the old way
+                _LOGGER.debug("Write on the LAN session failed: %s", ex)
+                return False
+        return True
 
     async def _interruptible_sleep(self, seconds: float) -> None:
         with contextlib.suppress(TimeoutError):

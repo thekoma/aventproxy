@@ -372,7 +372,9 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
         """
         local_only = self.cloud_poll_pausable
         if self._lan_client and self._lan_client.connected:
-            result = await self._lan_client.set_dps(dps, repeatable=mirror_dps_to_cloud(dps))
+            result = await self._lan_client.set_dps(
+                dps, repeatable=mirror_dps_to_cloud(dps), confirm_keys=tuple(optimistic or ())
+            )
             if result:
                 _LOGGER.debug("DPS sent via LAN for %s: %s", self.camera_name, dps)
                 self._apply_optimistic(dps, optimistic)
