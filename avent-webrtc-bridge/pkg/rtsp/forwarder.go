@@ -217,7 +217,7 @@ func (rf *RTPForwarder) SetupUDPBackchannel(sessionID string, clientPort int, bi
 	client.backchannelRTCPPort = portPair.RTCPPort
 
 	// Start goroutines to handle incoming packets
-	go rf.handleUDPBackchannelRTP(sessionID, client.backchannelListener)
+	go rf.handleUDPBackchannelRTP(sessionID, client.backchannelListener, remoteIP(client.control))
 	go rf.handleUDPBackchannelRTCP(client.backchannelRTCPListener)
 
 	core.Logger.Trace().Msgf("Setup UDP backchannel for client %s (client ports:%d-%d, server ports:%d-%d)",
@@ -667,18 +667,33 @@ func (rf *RTPForwarder) CleanupInactiveClients(timeout time.Duration) {
 	}
 }
 
-func (rf *RTPForwarder) handleUDPBackchannelRTP(sessionID string, listener *net.UDPConn) {
+// handleUDPBackchannelRTP passes on return audio sent from peer, the address of
+// the client's RTSP connection, and drops the rest. UDP carries no session, so
+// without this any host that can reach the port could talk into the room.
+func (rf *RTPForwarder) handleUDPBackchannelRTP(sessionID string, listener *net.UDPConn, peer net.IP) {
 	defer listener.Close()
 
 	buffer := make([]byte, 1500)
+	warned := false
 
 	for {
-		n, _, err := listener.ReadFromUDP(buffer)
+		n, from, err := listener.ReadFromUDP(buffer)
 		if err != nil {
 			if !strings.Contains(err.Error(), "closed") {
 				core.Logger.Error().Err(err).Msgf("Error reading UDP RTP backchannel for client %s", sessionID)
 			}
 			break
+		}
+		if peer == nil || from == nil || !from.IP.Equal(peer) {
+			if !warned {
+				warned = true
+				var source net.IP
+				if from != nil {
+					source = from.IP
+				}
+				core.Logger.Warn().Msgf("Dropping return audio for RTSP client %s from %v, which is not the address of its RTSP connection", sessionID, source)
+			}
+			continue
 		}
 
 		// Parse RTP packet
