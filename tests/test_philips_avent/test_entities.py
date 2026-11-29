@@ -20,7 +20,7 @@ from const import (
     DPS_PRIVACY_MODE,
     DPS_SOUND_SWITCH,
     DPS_TEMPERATURE,
-    LULLABY_BLOCK_STARTS,
+    LULLABY_BLOCKS,
     LULLABY_CATALOGUE,
     LULLABY_TRACK_MAP,
     LULLABY_TRACKS,
@@ -135,7 +135,7 @@ class TestLullabySelect:
 
     def test_track_count(self):
         assert len(LULLABY_CATALOGUE) == 15
-        assert len(LULLABY_TRACK_MAP) == 15 * len(LULLABY_BLOCK_STARTS)
+        assert len(LULLABY_TRACK_MAP) == 15 * len(LULLABY_BLOCKS)
 
     def test_all_tracks_have_name_and_category(self):
         for track_id, (name, category) in LULLABY_TRACK_MAP.items():
@@ -185,9 +185,9 @@ class TestLullabySelect:
         assert lullaby_track_id("Brahms' Lullaby", 999) == 3542155
 
     def test_id_round_trips_in_every_block(self):
-        for start in LULLABY_BLOCK_STARTS:
+        for first, _step in LULLABY_BLOCKS:
             for name in LULLABY_TRACKS:
-                assert LULLABY_TRACK_MAP[lullaby_track_id(name, start)][0] == name
+                assert LULLABY_TRACK_MAP[lullaby_track_id(name, first)][0] == name
 
     def test_unknown_name(self):
         assert lullaby_track_id("Not A Track", 3542154) is None
@@ -198,6 +198,26 @@ class TestLullabySelect:
         assert LULLABY_TRACK_MAP[12552467][0] == "White Noise"
         assert LULLABY_TRACK_MAP[12552472][0] == "Rain Shower"
         assert lullaby_track_id("Rain Shower", 12552458) == 12552472
+
+    def test_reversed_block_names(self):
+        # Issue #189: a 7d9t0rygsm7ztnww unit on firmware 1.4.0 numbers the
+        # catalogue backwards, so Next counts the id down; measured with Next
+        # through all 15 tracks, anchored on Garden Bird Song heard playing.
+        assert LULLABY_TRACK_MAP[18768536][0] == "Baa Baa Black Sheep"
+        assert LULLABY_TRACK_MAP[18768529][0] == "Heartbeat"
+        assert LULLABY_TRACK_MAP[18768528][0] == "Vacuum Cleaner"
+        assert LULLABY_TRACK_MAP[18768527][0] == "White Noise"
+        assert LULLABY_TRACK_MAP[18768526][0] == "Garden Bird Song"
+        assert LULLABY_TRACK_MAP[18768522][0] == "Rain Shower"
+        assert 18768521 not in LULLABY_TRACK_MAP
+        assert 18768537 not in LULLABY_TRACK_MAP
+
+    def test_reversed_block_picks_its_own_ids(self):
+        # The camera ignores an id outside its block: picking Rain Shower on
+        # this unit has to send 18768522, not 3542168 from the original block.
+        assert lullaby_track_id("Rain Shower", 18768526) == 18768522
+        assert lullaby_track_id("Heartbeat", 18768530) == 18768529
+        assert lullaby_track_id("Baa Baa Black Sheep", 18768522) == 18768536
 
 
 class TestLullabyReportId:
