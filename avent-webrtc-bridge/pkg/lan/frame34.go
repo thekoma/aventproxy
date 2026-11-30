@@ -76,7 +76,7 @@ func Unpack55AA34(key, frame []byte) (Header, []byte, error) {
 	}
 	macAt := h.Total - suffixLen - hmacLen
 	if !hmac.Equal(hmacSHA256(key, frame[:macAt]), frame[macAt:macAt+hmacLen]) {
-		return h, nil, withKind(ErrWrongKey, fmt.Errorf("lan: cmd %d: HMAC mismatch", h.Cmd))
+		return h, nil, withKind(errFrameAuth, fmt.Errorf("lan: cmd %d: HMAC mismatch", h.Cmd))
 	}
 	body := frame[header55AALen:macAt]
 	switch len(body) % aes.BlockSize {

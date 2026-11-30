@@ -167,7 +167,7 @@ func Unpack6699(key, frame []byte) (Header, []byte, error) {
 	}
 	plain, err := gcm.Open(nil, body[:gcmIVLen], body[gcmIVLen:], frame[4:header6699Len])
 	if err != nil {
-		return h, nil, withKind(ErrWrongKey, fmt.Errorf("lan: decrypt cmd %d: %w", h.Cmd, err))
+		return h, nil, withKind(errFrameAuth, fmt.Errorf("lan: decrypt cmd %d: %w", h.Cmd, err))
 	}
 	return h, plain, nil
 }

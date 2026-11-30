@@ -48,6 +48,11 @@ var (
 	ErrNegotiation = errors.New("key negotiation failed")
 )
 
+// errFrameAuth marks a frame that does not authenticate under the key it was
+// read with. Only the negotiation, which reads under the local key, makes it
+// ErrWrongKey: later frames are under a session key already agreed.
+var errFrameAuth = errors.New("frame does not authenticate")
+
 // kindError gives err a kind for errors.Is and keeps err's own text.
 type kindError struct{ kind, err error }
 
@@ -170,7 +175,11 @@ func (s *Session) negotiate(localKey []byte) error {
 
 	h, payload, err := s.recvWithKey(localKey)
 	if err != nil {
-		return fmt.Errorf("lan: neg response: %w", err)
+		err = fmt.Errorf("lan: neg response: %w", err)
+		if errors.Is(err, errFrameAuth) {
+			return withKind(ErrWrongKey, err)
+		}
+		return err
 	}
 	if h.Cmd != CmdSessKeyNegResp {
 		return withKind(ErrNegotiation, fmt.Errorf("lan: expected cmd %d, got %d", CmdSessKeyNegResp, h.Cmd))
