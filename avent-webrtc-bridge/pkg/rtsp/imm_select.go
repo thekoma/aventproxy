@@ -110,6 +110,9 @@ func (cs *CameraStream) tryIMM(gen uint64) (done bool) {
 	if len(cs.clients) == 0 { // the last client left during the attempt
 		cs.scheduleShutdown()
 	}
+	// imm is a cloud fallback like webrtc: without the probe, a client that
+	// never disconnects stays on it for good after one LAN failure.
+	cs.armPromotion()
 	core.Logger.Info().Msgf("Streaming %s with imm over cloud signalling", cs.camera.DeviceName)
 	return true
 }

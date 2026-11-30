@@ -310,3 +310,65 @@ func TestWebRTCFailureEndsTheIMMCooldown(t *testing.T) {
 		t.Fatal("the imm cool-down must end when webrtc failed as well")
 	}
 }
+
+// A stream that went to imm because the LAN is cooling down goes back to the
+// LAN once the cool-down ends, as a webrtc fallback does. Without the probe a
+// client that never disconnects (Frigate) stayed on imm for good.
+func TestPromotionMovesIMMStreamToLAN(t *testing.T) {
+	server := newIMMServer(CloudTransportIMM)
+	server.LANTargets["testdev"] = LANTarget{LocalKey: "lk", Password: "pw", IP: "192.0.2.10", Protocol: "3.3"}
+	server.lanCooldowns["testdev"] = time.Now().Add(100 * time.Millisecond)
+	cs, clientConn := newLANStream(t, server, "hd")
+	cs.camera.DeviceName = fmt.Sprintf("Promo IMM Cam %d", time.Now().UnixNano())
+	probed := make(chan struct{}, 1)
+	a := fakeIMMAttempts(t, cs, func(context.Context) error {
+		signal(probed)
+		return nil
+	}, nil)
+	t.Cleanup(cs.stopStream)
+
+	begin(cs)
+	if _, _, src := streamState(cs); src != a.imm {
+		t.Fatal("the stream is not on the imm source")
+	}
+	if a.lanBuilt.Load() != 0 {
+		t.Fatalf("lan built %d during the cool-down; want 0", a.lanBuilt.Load())
+	}
+	if promoteTimer(cs) == nil {
+		t.Fatal("an imm stream kept off the LAN by the cool-down alone must arm a promotion")
+	}
+
+	receive(t, probed, "no LAN probe once the cool-down ended")
+	expectClosed(t, clientConn)
+	if active, connecting, _ := streamState(cs); active || connecting {
+		t.Fatalf("active=%v connecting=%v, want the imm stream torn down", active, connecting)
+	}
+	if !a.imm.isStopped() {
+		t.Fatal("the imm source must be stopped, so the monitor is free for the LAN")
+	}
+	if !a.lan.isStopped() {
+		t.Fatal("the probe must be stopped")
+	}
+	if a.lanFwd == cs.forwarder {
+		t.Fatal("the probe fed the imm stream's forwarder")
+	}
+	if server.lanCoolingDown("testdev") {
+		t.Fatal("a probe that worked must end the LAN cool-down")
+	}
+}
+
+// An imm stream whose camera cannot take the LAN at all arms no probe.
+func TestIMMStreamWithoutLANArmsNoPromotion(t *testing.T) {
+	server := newIMMServer(CloudTransportIMM) // no published LAN protocol
+	cs, _ := newLANStream(t, server, "hd")
+	a := fakeIMMAttempts(t, cs, nil, nil)
+	t.Cleanup(cs.stopStream)
+
+	begin(cs)
+	if _, _, src := streamState(cs); src != a.imm {
+		t.Fatal("the stream is not on the imm source")
+	}
+	if promoteTimer(cs) != nil {
+		t.Fatal("no LAN to go back to, so no promotion")
+	}
+}
