@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/rs/zerolog"
 
@@ -671,8 +672,9 @@ func TestConfigureServerSetsTheCloudFallback(t *testing.T) {
 }
 
 // An unknown cloud_fallback (a newer integration's value, or a typo) gets one
-// warning that names it and acts as webrtc_lan, the strictest value this bridge
-// knows: never as the default webrtc.
+// warning that names it and acts as webrtc_lan, never as the default webrtc:
+// WebRTC stays on the LAN, and a camera that cannot take the LAN path keeps a
+// stream, which none would take from it.
 func TestConfigureServerWarnsOfAnUnknownCloudFallback(t *testing.T) {
 	saved := core.Logger
 	t.Cleanup(func() { core.Logger = saved })
@@ -687,7 +689,7 @@ func TestConfigureServerWarnsOfAnUnknownCloudFallback(t *testing.T) {
 	if server.CloudFallback != rtsp.CloudFallbackWebRTCLAN || server.CameraLANHosts["a"] != "192.168.1.20" {
 		t.Errorf("cloud fallback %q, hosts %v, want webrtc_lan", server.CloudFallback, server.CameraLANHosts)
 	}
-	if !strings.Contains(out, `cloud fallback \"lan_please\": want webrtc or webrtc_lan; using webrtc_lan, which keeps WebRTC on the LAN`) ||
+	if !strings.Contains(out, `cloud fallback \"lan_please\": want webrtc, webrtc_lan or none; using webrtc_lan, which keeps WebRTC on the LAN`) ||
 		strings.Count(out, `"level":"warn"`) != 1 {
 		t.Errorf("want one warning naming the value, got %q", out)
 	}
@@ -734,4 +736,97 @@ func TestConfigureServerWarnsOfAnUnusableLANIP(t *testing.T) {
 	if buf.Len() != 0 {
 		t.Errorf("warned without cloud_fallback webrtc_lan: %q", buf.String())
 	}
+}
+
+// Talkback rides a cloud session, so the cloud fallback none turns it off
+// whatever the config says; the other values leave it as configured.
+func TestConfigureServerTalkbackOffWithoutCloud(t *testing.T) {
+	for fallback, want := range map[string]bool{"": true, "webrtc": true, "webrtc_lan": true, "none": false} {
+		server := rtsp.NewRTSPServer(0, nil)
+		configureServer(server, writeCfg(t, `{"signing_key": "sk", "sid": "S", "ecode": "E", "partner": "P",
+		  "app_key": "AK", "device_id": "D", "talkback": true, "cloud_fallback": "`+fallback+`",
+		  "cameras": [{"camera_id": "a", "camera_name": "A"}]}`))
+		if server.Talkback != want {
+			t.Errorf("cloud fallback %q: talkback %v, want %v", fallback, server.Talkback, want)
+		}
+	}
+}
+
+// A start with the cloud fallback none takes this account's stored user, or
+// saves one under the uid, without asking the cloud; a start that reaches the
+// cloud removes that one again.
+func TestNoCloudUser(t *testing.T) {
+	targets := map[string]rtsp.LANTarget{"a": {LocalKey: "lk", Password: "pw"}}
+	newSM := func(t *testing.T) *storage.StorageManager {
+		t.Chdir(t.TempDir())
+		sm, err := storage.NewStorageManager()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sm
+	}
+
+	t.Run("the stored user of a cloud start", func(t *testing.T) {
+		sm := newSM(t)
+		data := &tuya.SessionData{LoginResult: &tuya.LoginResult{Uid: "u1"}}
+		if err := sm.SaveUser("addon", "parent@example.com", data); err != nil {
+			t.Fatal(err)
+		}
+		u, err := noCloudUser(sm, "u1", targets)
+		if err != nil || u.UserKey != "addon_parent_at_example_com" {
+			t.Fatalf("got %+v, %v; want the stored user", u, err)
+		}
+		if users, _ := sm.ListUsers(); len(users) != 1 {
+			t.Fatalf("%d users stored, want the one", len(users))
+		}
+	})
+
+	t.Run("none stored: one saved under the uid", func(t *testing.T) {
+		sm := newSM(t)
+		u, err := noCloudUser(sm, "u1", targets)
+		if err != nil || u.UserKey != "addon_uid-u1" || storedUID(*u) != "u1" {
+			t.Fatalf("got %+v, %v; want a user under the uid", u, err)
+		}
+		again, err := noCloudUser(sm, "u1", targets)
+		if err != nil || again.UserKey != u.UserKey {
+			t.Fatalf("second start: %+v, %v; want the same user", again, err)
+		}
+		if err := sm.UpdateCamerasForUser(u.UserKey, []storage.CameraInfo{{UserKey: u.UserKey, DeviceID: "a", RTSPPath: "/A"}}); err != nil {
+			t.Fatal(err)
+		}
+		// What runAddon does once the cloud answered.
+		removeUIDUser(sm, "u1")
+		users, _ := sm.ListUsers()
+		cams, _ := sm.GetAllCameras()
+		if len(users) != 0 || len(cams) != 0 {
+			t.Fatalf("after the cloud start: %d users, %d cameras; want none left of the uid user", len(users), len(cams))
+		}
+	})
+
+	t.Run("a cloud start without a uid user leaves the registry alone", func(t *testing.T) {
+		sm := newSM(t)
+		if err := sm.UpdateCamerasForUser("addon_x", []storage.CameraInfo{{UserKey: "addon_x", DeviceID: "a"}}); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(sm.GetDataDir(), "cameras.json")
+		before, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, before.ModTime().Add(-time.Hour), before.ModTime().Add(-time.Hour)); err != nil {
+			t.Fatal(err)
+		}
+		removeUIDUser(sm, "u1")
+		removeUIDUser(sm, "")
+		after, err := os.Stat(path)
+		if err != nil || !after.ModTime().Equal(before.ModTime().Add(-time.Hour)) {
+			t.Fatalf("cameras.json rewritten without a uid user: %v, %v", after.ModTime(), err)
+		}
+	})
+
+	t.Run("no uid", func(t *testing.T) {
+		if u, err := noCloudUser(newSM(t), "", targets); err == nil {
+			t.Fatalf("got %+v, want an error", u)
+		}
+	})
 }

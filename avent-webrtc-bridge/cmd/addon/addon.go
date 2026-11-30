@@ -38,11 +38,13 @@ type BridgeConfig struct {
 	// LanStreaming is a pointer so an absent field means enabled.
 	LanStreaming *bool `json:"lan_streaming"`
 	// CloudFallback is what a stream uses when it does not take the LAN path:
-	// webrtc (also when absent, as the integration writes it only otherwise)
-	// or webrtc_lan, which keeps WebRTC media on the local network (no
-	// STUN/TURN, only the cameras' LAN host candidates). An unknown value (a
+	// webrtc (also when absent, as the integration writes it only otherwise),
+	// webrtc_lan, which keeps WebRTC media on the local network (no STUN/TURN,
+	// only the cameras' LAN host candidates), or none: the LAN only, no
+	// talkback, and no cloud contact from the bridge. An unknown value (a
 	// newer integration's, or a typo) gets a warning and acts as webrtc_lan,
-	// the strictest value this bridge knows.
+	// which keeps WebRTC on the LAN but, unlike none, still gives a camera
+	// that cannot take the LAN path a stream.
 	CloudFallback string `json:"cloud_fallback"`
 	BridgePort    int    `json:"bridge_port"`
 	// RTSPBind is optional: the --bind flag wins when it is given.
@@ -87,6 +89,7 @@ func configureServer(server *rtsp.RTSPServer, cfg BridgeConfig) {
 		fallback = rtsp.CloudFallbackWebRTCLAN
 	}
 	server.CloudFallback = fallback
+	server.Talkback = cfg.Talkback && fallback != rtsp.CloudFallbackNone // talkback rides a cloud session
 	server.CameraLANHosts = cameraLANHosts(cfg.Cameras)
 	if fallback == rtsp.CloudFallbackWebRTCLAN {
 		for _, c := range cfg.Cameras {
@@ -172,6 +175,61 @@ func lanUID(cfgUID, cloudUID string) (uid string, differ bool) {
 		return cloudUID, false
 	}
 	return cfgUID, cloudUID != "" && cloudUID != cfgUID
+}
+
+// errNoCloud stands for the cloud check with the cloud fallback none, which
+// never asks the cloud.
+var errNoCloud = errors.New("the cloud fallback is none")
+
+// noCloudUser is the add-on user a start with the cloud fallback none serves
+// the cameras under, without asking the cloud: this account's stored user
+// (cloudFallbackUser), or else one saved under the integration's uid, which
+// the next start that reaches the cloud removes again (uidUserEmail).
+func noCloudUser(sm *storage.StorageManager, cfgUID string, targets map[string]rtsp.LANTarget) (*storage.UserSession, error) {
+	stored, err := sm.ListUsers()
+	if err != nil {
+		core.Logger.Warn().Msgf("Could not read the stored users: %v", err)
+	}
+	registry, err := sm.GetAllCameras()
+	if err != nil {
+		core.Logger.Warn().Msgf("Could not read the camera registry: %v", err)
+	}
+	if u, err := cloudFallbackUser(errNoCloud, cfgUID, targets, stored, registry); err == nil {
+		return u, nil
+	}
+	if cfgUID == "" {
+		return nil, errors.New("the cloud fallback none needs the account's uid in the bridge config")
+	}
+	data := &tuya.SessionData{LoginResult: &tuya.LoginResult{Uid: cfgUID}, Region: "addon"}
+	if err := sm.SaveUser("addon", uidUserEmail(cfgUID), data); err != nil {
+		return nil, fmt.Errorf("save the add-on user: %w", err)
+	}
+	u, err := sm.GetUser("addon", uidUserEmail(cfgUID))
+	if err != nil || u == nil {
+		return nil, fmt.Errorf("read the add-on user back: %v", err)
+	}
+	return u, nil
+}
+
+// removeUIDUser removes the user a start with the cloud fallback none saved
+// under the uid, once the cloud has answered: its cameras would be listed a
+// second time. Without such a user it changes nothing on disk.
+func removeUIDUser(sm *storage.StorageManager, cfgUID string) {
+	if cfgUID == "" {
+		return
+	}
+	if u, err := sm.GetUser("addon", uidUserEmail(cfgUID)); err != nil || u == nil {
+		return
+	}
+	if err := sm.RemoveUser("addon", uidUserEmail(cfgUID)); err != nil {
+		core.Logger.Warn().Msgf("Could not remove the uid user: %v", err)
+	}
+}
+
+// uidUserEmail names the user noCloudUser saves when no other is stored. It is
+// not an address, so it can never be the cloud's own user's.
+func uidUserEmail(uid string) string {
+	return "uid-" + uid
 }
 
 // verifyCloud checks API access and fetches the user.
@@ -395,9 +453,18 @@ func runAddon(cmd *cobra.Command, args []string) error {
 	core.Logger.Info().Msgf("Tuya API host: %s", apiHost)
 	targets := lanTargets(cfg.Cameras)
 
+	// With the cloud fallback none the bridge makes no cloud contact at all,
+	// this check included.
+	noCloud := cfg.CloudFallback == rtsp.CloudFallbackNone
 	var userKey string
-	userInfo, err := verifyCloud(client)
-	if err != nil {
+	if noCloud {
+		u, err := noCloudUser(storageManager, cfg.UID, targets)
+		if err != nil {
+			return err
+		}
+		userKey = u.UserKey
+		client.UID = cfg.UID
+	} else if userInfo, err := verifyCloud(client); err != nil {
 		stored, lerr := storageManager.ListUsers()
 		if lerr != nil {
 			core.Logger.Warn().Msgf("Could not read the stored users: %v", lerr)
@@ -437,6 +504,7 @@ func runAddon(cmd *cobra.Command, args []string) error {
 		if err := storageManager.SaveUser("addon", userInfo.Email, user.SessionData); err != nil {
 			core.Logger.Warn().Msgf("Could not save user session: %v", err)
 		}
+		removeUIDUser(storageManager, cfg.UID)
 	}
 
 	camsWithPath := assignPaths(cfg.Cameras)
@@ -467,8 +535,9 @@ func runAddon(cmd *cobra.Command, args []string) error {
 
 	server := rtsp.NewRTSPServer(port, storageManager)
 	server.BindAddress = bind
-	server.MobileClient = client
-	server.Talkback = cfg.Talkback
+	if !noCloud {
+		server.MobileClient = client
+	}
 	server.TalkbackMode = talkbackMode
 	configureServer(server, cfg)
 	server.SpeakerOff = speakerOff
@@ -485,7 +554,9 @@ func runAddon(cmd *cobra.Command, args []string) error {
 	if server.CloudFallback == rtsp.CloudFallbackWebRTCLAN {
 		core.Logger.Info().Msg("Cloud fallback webrtc_lan: WebRTC is LAN-only, no STUN/TURN, only the cameras' LAN host candidates")
 	}
-	if cfg.Talkback && talkbackMode == rtsp.TalkbackOnDemand {
+	if noCloud { // no cloud session, so nothing about them
+		core.Logger.Info().Msg("Cloud fallback none: streams use the LAN only, the bridge makes no cloud contact (no account check, no MQTT), and talkback is off")
+	} else if cfg.Talkback && talkbackMode == rtsp.TalkbackOnDemand {
 		core.Logger.Info().Msg("Two-way audio on demand (experimental): camera sessions stay one-way, and a " +
 			"two-way session opens only while a client sends audio on the backchannel")
 		core.Logger.Info().Msgf("Cloud sessions: audio %s, speaker off %t", webrtcAudio, speakerOff)
@@ -498,7 +569,7 @@ func runAddon(cmd *cobra.Command, args []string) error {
 	} else {
 		core.Logger.Info().Msgf("Cloud sessions: audio %s, speaker off %t", webrtcAudio, speakerOff)
 	}
-	if cloudTransport == rtsp.CloudTransportIMM {
+	if cloudTransport == rtsp.CloudTransportIMM && !noCloud {
 		core.Logger.Info().Msg("Cloud transport imm (experimental): streams that do not take the LAN try imm " +
 			"over cloud signalling first, and fall back to webrtc")
 	}

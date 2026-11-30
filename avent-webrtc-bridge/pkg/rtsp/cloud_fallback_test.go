@@ -11,6 +11,7 @@ func TestParseCloudFallback(t *testing.T) {
 		"":           CloudFallbackWebRTC,
 		"webrtc":     CloudFallbackWebRTC,
 		"webrtc_lan": CloudFallbackWebRTCLAN,
+		"none":       CloudFallbackNone,
 	} {
 		if got, err := ParseCloudFallback(in); err != nil || got != want {
 			t.Errorf("ParseCloudFallback(%q) = %q, %v; want %q", in, got, err, want)

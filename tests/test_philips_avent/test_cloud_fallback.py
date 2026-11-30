@@ -43,7 +43,7 @@ class TestCloudFallback:
         assert CONF_CLOUD_FALLBACK == "cloud_fallback"
         assert DEFAULT_CLOUD_FALLBACK == CLOUD_FALLBACK_WEBRTC == "webrtc"
         assert CLOUD_FALLBACK_WEBRTC_LAN == "webrtc_lan"
-        assert CLOUD_FALLBACK_OPTIONS == ["webrtc", "webrtc_lan"]
+        assert CLOUD_FALLBACK_OPTIONS == ["webrtc", "webrtc_lan", "none"]
         # payload.py imports nothing from const, so its default is a literal.
         assert inspect.signature(build_bridge_config).parameters["cloud_fallback"].default == CLOUD_FALLBACK_WEBRTC
 

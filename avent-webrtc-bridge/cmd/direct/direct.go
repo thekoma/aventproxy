@@ -172,7 +172,11 @@ func cloudFallbackFlag(cmd *cobra.Command) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return rtsp.ParseCloudFallback(v)
+	v, err = rtsp.ParseCloudFallback(v)
+	if err == nil && v == rtsp.CloudFallbackNone {
+		return "", fmt.Errorf("--cloud-fallback none: the direct bridge streams over the cloud only, so it would have nothing to stream")
+	}
+	return v, err
 }
 
 // configureServer copies the flags that need no cloud client onto the server.

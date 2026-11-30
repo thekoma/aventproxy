@@ -109,10 +109,11 @@ def build_bridge_config(
     `uid` and `lan_streaming` steer the LAN path; `lan` maps a camera id to its
     `local_key`, `p2p_password`, `lan_ip` and `lan_protocol`.
     `cloud_fallback` is what a stream uses when it does not take the LAN path:
-    "webrtc" (the default) or "webrtc_lan", which keeps the WebRTC media on the
-    local network (no STUN/TURN, LAN host candidates only). It is written only
-    when it is not the default, so the file, and with it the bridge, stays the
-    same on upgrade.
+    "webrtc" (the default), "webrtc_lan", which keeps the WebRTC media on the
+    local network (no STUN/TURN, LAN host candidates only), or "none", the LAN
+    only (the caller passes talkback off with it: const.talkback_enabled). It
+    is written only when it is not the default, so the file, and with it the
+    bridge, stays the same on upgrade.
 
     With LAN streaming off the bridge never uses the local key or the P2P
     password, so they stay out of a file that every backup copies. The address

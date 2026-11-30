@@ -13,12 +13,12 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from .const import (
     CONF_BRIDGE_HOST,
     CONF_BRIDGE_PORT,
-    CONF_TALKBACK,
     DEFAULT_BRIDGE_HOST,
     DEFAULT_BRIDGE_PORT,
     DEFAULT_TALKBACK,
     DOMAIN,
     build_rtsp_url,
+    talkback_enabled,
 )
 from .coordinator import PhilipsAventCoordinator
 from .entity import build_device_info
@@ -37,7 +37,7 @@ async def async_setup_entry(
     data = hass.data[DOMAIN][entry.entry_id]
     bridge_port = entry.options.get(CONF_BRIDGE_PORT, DEFAULT_BRIDGE_PORT)
     bridge_host = entry.options.get(CONF_BRIDGE_HOST, DEFAULT_BRIDGE_HOST)
-    talkback = entry.options.get(CONF_TALKBACK, DEFAULT_TALKBACK)
+    talkback = talkback_enabled(entry.options)
     entities = []
     for cam_id, coordinator in data["coordinators"].items():
         entities.append(AventCamera(coordinator, cam_id, bridge_port, bridge_host, talkback))

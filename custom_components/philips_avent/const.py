@@ -174,13 +174,41 @@ DEFAULT_LAN_STREAMING = True
 # hands out. "webrtc_lan" keeps its media on the local network: no STUN/TURN
 # servers and only the cameras' host candidates on a private address
 # (signalling still goes through Tuya's cloud), so WebRTC fails when the camera
-# is not on the bridge's LAN. The bridge config gets the key only when it is not
-# the default, so a bridge config stays the same on upgrade.
+# is not on the bridge's LAN. "none" streams over the LAN only: a camera that
+# cannot has no stream, there is no talkback (it rides a cloud session), and the
+# bridge makes no cloud contact at all; the integration itself still uses the
+# cloud API. The bridge config gets the key only when it is not the default, so
+# a bridge config stays the same on upgrade.
 CONF_CLOUD_FALLBACK = "cloud_fallback"
 CLOUD_FALLBACK_WEBRTC = "webrtc"
 CLOUD_FALLBACK_WEBRTC_LAN = "webrtc_lan"
-CLOUD_FALLBACK_OPTIONS = [CLOUD_FALLBACK_WEBRTC, CLOUD_FALLBACK_WEBRTC_LAN]
+CLOUD_FALLBACK_NONE = "none"
+CLOUD_FALLBACK_OPTIONS = [CLOUD_FALLBACK_WEBRTC, CLOUD_FALLBACK_WEBRTC_LAN, CLOUD_FALLBACK_NONE]
 DEFAULT_CLOUD_FALLBACK = CLOUD_FALLBACK_WEBRTC
+
+
+def talkback_enabled(options) -> bool:
+    """Whether two-way audio is on: it rides a cloud session, which the cloud fallback none leaves out."""
+    return bool(options.get(CONF_TALKBACK, DEFAULT_TALKBACK)) and (
+        options.get(CONF_CLOUD_FALLBACK, DEFAULT_CLOUD_FALLBACK) != CLOUD_FALLBACK_NONE
+    )
+
+
+def options_error(options) -> str | None:
+    """The options form's error for these options, or None.
+
+    The cloud fallback none streams over the LAN only, which needs LAN
+    streaming: with LAN streaming off as well, no camera could stream. It has
+    no talkback either, which rides a cloud session, so the form refuses it
+    with talkback on rather than turn talkback off behind the user's back.
+    """
+    if options.get(CONF_CLOUD_FALLBACK, DEFAULT_CLOUD_FALLBACK) != CLOUD_FALLBACK_NONE:
+        return None
+    if not options.get(CONF_LAN_STREAMING, DEFAULT_LAN_STREAMING):
+        return "no_cloud_needs_lan"
+    if options.get(CONF_TALKBACK, DEFAULT_TALKBACK):
+        return "no_cloud_no_talkback"
+    return None
 
 
 def lullaby_report_id(raw: object) -> int | None:

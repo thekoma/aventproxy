@@ -38,6 +38,7 @@ from .const import (
     DEFAULT_LAN_STREAMING,
     DEFAULT_TALKBACK,
     DOMAIN,
+    options_error,
 )
 from .payload import strip_stored_password
 from .region import (
@@ -413,8 +414,11 @@ class PhilipsAventOptionsFlowHandler(config_entries.OptionsFlow):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
         """Manage the options."""
+        errors = {}
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            if not (error := options_error(user_input)):
+                return self.async_create_entry(title="", data=user_input)
+            errors["base"] = error
 
         current_port = self.config_entry.options.get(
             CONF_BRIDGE_PORT, DEFAULT_BRIDGE_PORT
@@ -434,7 +438,8 @@ class PhilipsAventOptionsFlowHandler(config_entries.OptionsFlow):
 
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema(
+            # A refused form comes back with what the user entered, not the saved options.
+            data_schema=self.add_suggested_values_to_schema(vol.Schema(
                 {
                     vol.Optional(CONF_BRIDGE_HOST, default=current_host): str,
                     vol.Optional(CONF_BRIDGE_PORT, default=current_port): vol.All(
@@ -446,5 +451,6 @@ class PhilipsAventOptionsFlowHandler(config_entries.OptionsFlow):
                         SelectSelectorConfig(options=CLOUD_FALLBACK_OPTIONS, translation_key=CONF_CLOUD_FALLBACK)
                     ),
                 }
-            ),
+            ), user_input),
+            errors=errors,
         )
