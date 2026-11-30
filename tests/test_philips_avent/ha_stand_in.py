@@ -3,8 +3,8 @@
 The rest of the suite keeps Home Assistant out by testing pure helpers. A few
 decisions live in the coordinator itself, where a wrong one changes what a
 monitor on protocol 3.3 does, so those tests load the real module here. The
-stand-in covers only the names the coordinator, the LAN client and the camera
-entity import.
+stand-in covers only the names the coordinator, the LAN client, the camera
+entity and the entry setup import.
 
 Never used where Home Assistant is installed: the stand-in must not shadow the
 real package, so those tests are reported as skipped there, not run. tinytuya
@@ -117,6 +117,19 @@ class Camera:
         self.stream = None
 
 
+class IssueRegistry:
+    """Home Assistant's repair issues, as a dict of issue id -> its arguments."""
+
+    def __init__(self):
+        self.issues = {}
+
+    def async_create_issue(self, hass, domain, issue_id, **kwargs):
+        self.issues[(domain, issue_id)] = kwargs
+
+    def async_delete_issue(self, hass, domain, issue_id):
+        self.issues.pop((domain, issue_id), None)
+
+
 async def _no_ffmpeg(*args, **kwargs):
     raise AssertionError("tests replace ffmpeg's async_get_image")
 
@@ -128,6 +141,7 @@ def _stand_in_modules() -> dict[str, types.ModuleType]:
         return mod
 
     registry = EntityRegistry()
+    issues = IssueRegistry()
     modules = {
         "homeassistant": module("homeassistant"),
         "homeassistant.core": module("homeassistant.core", HomeAssistant=object, callback=lambda func: func),
@@ -155,6 +169,13 @@ def _stand_in_modules() -> dict[str, types.ModuleType]:
             async_entries_for_config_entry=lambda reg, entry_id: [
                 e for e in reg.entities.values() if e.config_entry_id == entry_id
             ],
+        ),
+        "homeassistant.helpers.issue_registry": module(
+            "homeassistant.helpers.issue_registry",
+            async_create_issue=issues.async_create_issue,
+            async_delete_issue=issues.async_delete_issue,
+            IssueSeverity=_Names(),
+            registry=issues,
         ),
         "homeassistant.config_entries": module("homeassistant.config_entries", ConfigEntry=object),
         "homeassistant.const": module(

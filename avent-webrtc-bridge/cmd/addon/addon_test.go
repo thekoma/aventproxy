@@ -648,3 +648,27 @@ func TestLoadConfig_StatusPort(t *testing.T) {
 		}
 	}
 }
+
+func TestLoadConfigRTSPPasswordAndToken(t *testing.T) {
+	cfg := writeCfg(t, `{
+	  "signing_key": "sk", "sid": "S", "ecode": "E", "partner": "P",
+	  "app_key": "AK", "device_id": "D", "rtsp_password": "pw", "status_token": "tok",
+	  "cameras": [{"camera_id": "abc123", "camera_name": "A"}]
+	}`)
+	if cfg.RTSPPassword != "pw" || cfg.StatusToken != "tok" {
+		t.Errorf("rtsp_password %q, status_token %q", cfg.RTSPPassword, cfg.StatusToken)
+	}
+}
+
+func TestConfigureServerSetsThePasswordAndToken(t *testing.T) {
+	cfg := writeCfg(t, `{
+	  "signing_key": "sk", "sid": "S", "ecode": "E", "partner": "P",
+	  "app_key": "AK", "device_id": "D", "rtsp_password": "pw", "status_token": "tok",
+	  "cameras": [{"camera_id": "abc123", "camera_name": "A"}]
+	}`)
+	server := rtsp.NewRTSPServer(0, nil)
+	configureServer(server, cfg)
+	if server.RTSPPassword != "pw" || server.StatusToken != "tok" {
+		t.Fatalf("password %q, token %q", server.RTSPPassword, server.StatusToken)
+	}
+}
