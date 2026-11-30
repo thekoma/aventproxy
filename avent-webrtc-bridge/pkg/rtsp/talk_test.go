@@ -368,3 +368,62 @@ func TestTalkOnDemandLeavesIMMAndTheLANEligible(t *testing.T) {
 		t.Errorf("lanEligible() = false, %q; want true with talk on demand", reason)
 	}
 }
+
+// UDP carries no session: return audio is taken only from the address of the
+// client's RTSP connection, or any host that can reach the port could talk
+// into the room, and with a password on the RTSP server it would be the way
+// around it.
+func TestBackchannelTakesAudioOnlyFromTheClientAddress(t *testing.T) {
+	ip := net.IPv4(127, 0, 0, 1)
+	other := net.IPv4(127, 0, 0, 2)
+	probe, err := net.ListenUDP("udp", &net.UDPAddr{IP: other})
+	if err != nil {
+		t.Skipf("cannot send from %v here: %v", other, err)
+	}
+	probe.Close()
+
+	control, _ := controlConn(t, ip)
+	rf := NewRTPForwarder()
+	if err := rf.AddUDPClient("s1", control, 0, 0); err != nil {
+		t.Fatalf("add client: %v", err)
+	}
+	defer rf.RemoveClient("s1")
+	port, err := rf.SetupUDPBackchannel("s1", 0, nil) // every interface, as with bind 0.0.0.0
+	if err != nil {
+		t.Fatalf("setup backchannel: %v", err)
+	}
+	var mu sync.Mutex
+	var got []uint16
+	rf.SetBackchannelSink(func(p *rtp.Packet) {
+		mu.Lock()
+		got = append(got, p.SequenceNumber)
+		mu.Unlock()
+	})
+
+	send := func(from net.IP, seq uint16) {
+		t.Helper()
+		conn, err := net.DialUDP("udp", &net.UDPAddr{IP: from}, &net.UDPAddr{IP: ip, Port: port})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		voice, err := (&rtp.Packet{Header: rtp.Header{Version: 2, SequenceNumber: seq}, Payload: make([]byte, 160)}).Marshal()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Write(voice); err != nil {
+			t.Fatal(err)
+		}
+	}
+	send(other, 1) // another host
+	send(ip, 2)    // the client itself
+
+	count := func() int { mu.Lock(); defer mu.Unlock(); return len(got) }
+	eventually(t, "the client's voice packet", func() bool { return count() >= 1 })
+	time.Sleep(20 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(got) != 1 || got[0] != 2 {
+		t.Fatalf("the backchannel passed on packets %v, want only the client's [2]", got)
+	}
+}
