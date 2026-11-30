@@ -114,8 +114,41 @@ func TestStatusNamesTheIMMFallback(t *testing.T) {
 	a := fakeIMMAttempts(t, cs, nil, func(context.Context) error { return lan.ErrNoAnswer })
 	begin(cs)
 	got := server.status.snapshot([]string{"testdev"})[0]
-	if a.cloudStarted.Load() != 1 || got.Path != PathWebRTC || got.LastFallback != "imm did not start (no answer), webrtc cloud signalling" {
+	// The camera has no published protocol, so the LAN was not tried; that stays named.
+	want := "local stream not tried (protocol unknown); imm did not start (no answer), webrtc cloud signalling"
+	if a.cloudStarted.Load() != 1 || got.Path != PathWebRTC || got.LastFallback != want {
 		t.Fatalf("imm without an answer: cloud %d, %+v", a.cloudStarted.Load(), got)
+	}
+	cs.stopStream()
+}
+
+// When the LAN and then imm fail in one start, the status names both.
+func TestStatusKeepsTheLANReasonWhenIMMFailsToo(t *testing.T) {
+	server := newLANServer()
+	server.CloudTransport = CloudTransportIMM
+	cs, _ := newLANStream(t, server, "hd")
+	a := fakeIMMAttempts(t, cs,
+		func(context.Context) error { return fmt.Errorf("lan: neg response: %w", lan.ErrWrongKey) },
+		func(context.Context) error { return lan.ErrNoAnswer })
+	begin(cs)
+	got := server.status.snapshot([]string{"testdev"})[0]
+	want := "local stream did not start (wrong key); imm did not start (no answer), webrtc cloud signalling"
+	if a.cloudStarted.Load() != 1 || got.Path != PathWebRTC || got.LastFallback != want {
+		t.Fatalf("LAN and imm failed: cloud %d, %+v; want %q", a.cloudStarted.Load(), got, want)
+	}
+	cs.stopStream()
+}
+
+// A LAN failure followed by an imm stream keeps the LAN's reason alone.
+func TestStatusNamesTheLANFailureBeforeIMM(t *testing.T) {
+	server := newLANServer()
+	server.CloudTransport = CloudTransportIMM
+	cs, _ := newLANStream(t, server, "hd")
+	fakeIMMAttempts(t, cs, func(context.Context) error { return fmt.Errorf("lan: %w", lan.ErrOtherDevice) }, nil)
+	begin(cs)
+	got := server.status.snapshot([]string{"testdev"})[0]
+	if got.Path != PathIMM || got.LastFallback != "local stream did not start (another device), cloud signalling" {
+		t.Fatalf("LAN failed, imm streams: %+v", got)
 	}
 	cs.stopStream()
 }
@@ -217,6 +250,18 @@ func TestStatusServedNextToRTSP(t *testing.T) {
 	}
 }
 
+// Without a StatusPort the server starts no status listener.
+func TestNoStatusWithoutStatusPort(t *testing.T) {
+	server, _ := newTestServer(t, "127.0.0.1")
+	if err := server.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer server.Stop()
+	if len(server.statusServers) != 0 {
+		t.Fatalf("%d status servers without a StatusPort", len(server.statusServers))
+	}
+}
+
 // A failure's reason names the kind of failure, never the address the
 // error's text carries.
 func TestFallbackCauseCarriesNoAddress(t *testing.T) {
@@ -229,7 +274,12 @@ func TestFallbackCauseCarriesNoAddress(t *testing.T) {
 		fmt.Errorf("lan: neg response: read tcp 192.0.2.7:6668: %w", io.EOF):                               "connection closed",
 		fmt.Errorf("lan: dial 192.0.2.7: %w", syscall.EHOSTUNREACH):                                        "unreachable",
 		fmt.Errorf("lan: dial 192.0.2.7: %w", syscall.ENETUNREACH):                                         "unreachable",
-		errors.New("lan: negotiation HMAC mismatch, wrong localKey at 192.0.2.7"):                          "error",
+		fmt.Errorf("lan: neg response: %w", lan.ErrWrongKey):                                               "wrong key",
+		fmt.Errorf("lan: 192.0.2.7: %w", lan.ErrOtherDevice):                                               "another device",
+		fmt.Errorf("lan: 192.0.2.7: %w", lan.ErrNegotiation):                                               "negotiation failed",
+		// A key failure inside a start that then ran out of time is still the key.
+		fmt.Errorf("%w: %w (%w)", errNoFirstFrame, context.DeadlineExceeded, fmt.Errorf("lan: 192.0.2.7: %w", lan.ErrWrongKey)): "wrong key",
+		errors.New("lan: something else at 192.0.2.7"): "error",
 	} {
 		got := fallbackCause(err)
 		if got != want {

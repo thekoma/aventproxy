@@ -175,6 +175,12 @@ func (b *statusBoard) snapshot(deviceIDs []string) []CameraStatus {
 func fallbackCause(err error) string {
 	var netErr net.Error
 	switch {
+	case errors.Is(err, lan.ErrWrongKey):
+		return "wrong key"
+	case errors.Is(err, lan.ErrOtherDevice):
+		return "another device"
+	case errors.Is(err, lan.ErrNegotiation):
+		return "negotiation failed"
 	case errors.Is(err, errNoFirstFrame): // the attempt ran out of time waiting for video
 		return "no video"
 	case errors.Is(err, lan.ErrMediaIdle):

@@ -82,6 +82,25 @@ class _Names:
         return name.lower()
 
 
+class RegistryEntry:
+    """An entity registry entry: the fields the integration reads."""
+
+    def __init__(self, entity_id, unique_id, config_entry_id, disabled_by=None):
+        self.entity_id, self.unique_id, self.config_entry_id = entity_id, unique_id, config_entry_id
+        self.domain = entity_id.split(".", 1)[0]
+        self.disabled_by = disabled_by
+
+
+class EntityRegistry:
+    """Home Assistant's entity registry, as a dict of entries by entity id that tests fill."""
+
+    def __init__(self):
+        self.entities: dict[str, RegistryEntry] = {}
+
+    def async_get(self, entity_id):
+        return self.entities.get(entity_id)
+
+
 class ConfigEntryAuthFailed(Exception):
     pass
 
@@ -108,6 +127,7 @@ def _stand_in_modules() -> dict[str, types.ModuleType]:
         mod.__dict__.update(attrs)
         return mod
 
+    registry = EntityRegistry()
     modules = {
         "homeassistant": module("homeassistant"),
         "homeassistant.core": module("homeassistant.core", HomeAssistant=object, callback=lambda func: func),
@@ -127,6 +147,15 @@ def _stand_in_modules() -> dict[str, types.ModuleType]:
             CoordinatorEntity=CoordinatorEntity,
         ),
         "homeassistant.helpers.entity_platform": module("homeassistant.helpers.entity_platform", AddEntitiesCallback=object),
+        "homeassistant.helpers.entity_registry": module(
+            "homeassistant.helpers.entity_registry",
+            EVENT_ENTITY_REGISTRY_UPDATED="entity_registry_updated",
+            registry=registry,
+            async_get=lambda hass: registry,
+            async_entries_for_config_entry=lambda reg, entry_id: [
+                e for e in reg.entities.values() if e.config_entry_id == entry_id
+            ],
+        ),
         "homeassistant.config_entries": module("homeassistant.config_entries", ConfigEntry=object),
         "homeassistant.const": module(
             "homeassistant.const",

@@ -23,7 +23,14 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
 
 from . import senseiq
-from .bridge_status import STATUS_POLL_SECONDS, STATUS_TIMEOUT, STREAM_PATHS, parse_status, status_url
+from .bridge_status import (
+    STATUS_POLL_SECONDS,
+    STATUS_TIMEOUT,
+    STREAM_PATH_UNIQUE_ID_SUFFIX,
+    STREAM_PATHS,
+    parse_status,
+    status_url,
+)
 from .const import (
     CONF_BRIDGE_HOST,
     CONF_BRIDGE_PORT,
@@ -54,7 +61,8 @@ async def async_setup_entry(
         hass,
         data["session"],
         status_url(
-            entry.options.get(CONF_BRIDGE_HOST, DEFAULT_BRIDGE_HOST),
+            # An empty host is localhost, as build_rtsp_url makes it for the camera.
+            entry.options.get(CONF_BRIDGE_HOST) or DEFAULT_BRIDGE_HOST,
             entry.options.get(CONF_BRIDGE_PORT, DEFAULT_BRIDGE_PORT),
         ),
     )
@@ -501,7 +509,7 @@ class AventStreamPathSensor(CoordinatorEntity, SensorEntity):
     def __init__(self, status: BridgeStatusCoordinator, coordinator: PhilipsAventCoordinator, cam_id: str):
         super().__init__(status)
         self._cam_id = cam_id
-        self._attr_unique_id = f"{cam_id}_stream_path"
+        self._attr_unique_id = f"{cam_id}{STREAM_PATH_UNIQUE_ID_SUFFIX}"
         self._attr_device_info = build_device_info(coordinator, cam_id)
 
     async def async_added_to_hass(self) -> None:

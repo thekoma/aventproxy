@@ -129,6 +129,12 @@ class TestBuildBridgeConfig:
             "cameras",
         }
 
+    def test_status_port_is_written_only_when_set(self):
+        # Absent, the bridge serves no /status; the file stays as it was for everyone else.
+        assert "status_port" not in build_bridge_config(**self.BASE)
+        assert "status_port" not in build_bridge_config(**self.BASE, status_port=0)
+        assert build_bridge_config(**self.BASE, status_port=38555)["status_port"] == 38555
+
     def test_cameras_use_the_shared_payload_builder(self):
         config = build_bridge_config(**self.BASE)
         assert config["cameras"] == [

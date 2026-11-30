@@ -4,7 +4,9 @@ The bridge (pkg/rtsp/status.go) serves, on the port after its RTSP port and
 on the same address, a JSON document: per camera the path its stream takes
 now (local, imm, webrtc or idle), since when, and the last time it left the
 LAN path and why. The "Stream path" sensor reads it; without it Home Assistant
-cannot tell whether a monitor streams over the LAN.
+cannot tell whether a monitor streams over the LAN. The bridge serves it only
+when its config has a status_port, which the integration writes only while a
+Stream path sensor is enabled.
 
 Kept free of Home Assistant imports so the unit tests can load it.
 """
@@ -21,6 +23,19 @@ STREAM_PATHS = (PATH_LOCAL, PATH_IMM, PATH_WEBRTC, PATH_IDLE)
 # while a Stream path sensor is enabled.
 STATUS_POLL_SECONDS = 30
 STATUS_TIMEOUT = 5
+
+# The sensor's unique id is "<camera id>_stream_path".
+STREAM_PATH_UNIQUE_ID_SUFFIX = "_stream_path"
+
+
+def status_port(rtsp_port: int, enabled_sensor_ids: list[str]) -> int:
+    """The bridge config's status_port: the port after RTSP while a Stream path sensor is enabled, else 0 (off).
+
+    `enabled_sensor_ids` are the unique ids of the entry's enabled sensors in the entity registry.
+    """
+    if any(uid.endswith(STREAM_PATH_UNIQUE_ID_SUFFIX) for uid in enabled_sensor_ids):
+        return rtsp_port + 1
+    return 0
 
 
 def status_url(host: str, rtsp_port: int) -> str:

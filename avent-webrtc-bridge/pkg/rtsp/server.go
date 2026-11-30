@@ -929,7 +929,8 @@ func (cs *CameraStream) startStream(gen uint64) {
 	}
 	cs.mutex.Unlock()
 
-	if cs.tryLAN(gen) || cs.tryIMM(gen) {
+	done, lanWhy := cs.tryLAN(gen)
+	if done || cs.tryIMM(gen, lanWhy) {
 		return
 	}
 

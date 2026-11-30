@@ -12,7 +12,7 @@ from pathlib import Path
 
 import aiohttp
 import pytest
-from bridge_status import PATH_IDLE, STREAM_PATHS, parse_status, status_url
+from bridge_status import PATH_IDLE, STREAM_PATHS, parse_status, status_port, status_url
 
 from multidict import CIMultiDict, CIMultiDictProxy
 from yarl import URL
@@ -34,6 +34,14 @@ DOC = {
 def test_url_is_the_port_after_rtsp():
     assert status_url("192.0.2.20", 38554) == "http://192.0.2.20:38555/status"
     assert status_url("localhost", 8554) == "http://localhost:8555/status"
+
+
+def test_status_port_only_with_an_enabled_stream_path_sensor():
+    assert status_port(38554, []) == 0
+    assert status_port(38554, ["cam1_temperature", "cam1_wifi_signal"]) == 0
+    assert status_port(38554, ["cam1_temperature", "cam2_stream_path"]) == 38555
+    # The same port the sensor asks.
+    assert status_url("localhost", 38554).endswith(f":{status_port(38554, ['cam1_stream_path'])}/status")
 
 
 def test_cameras_are_read():
@@ -152,13 +160,18 @@ def test_the_sensor_is_a_diagnostic_and_off_by_default(sensor):
     assert cls._attr_options == list(STREAM_PATHS)
 
 
-def test_setup_adds_one_stream_path_sensor_per_camera(sensor, monkeypatch):
+@pytest.mark.parametrize(("options", "url"), [
+    ({"bridge_host": "192.0.2.20", "bridge_port": 8554}, "http://192.0.2.20:8555/status"),
+    # An empty Bridge host is localhost, as the camera's stream URL makes it.
+    ({"bridge_host": ""}, "http://localhost:38555/status"),
+    ({}, "http://localhost:38555/status"),
+], ids=["host", "empty-host", "no-host"])
+def test_setup_adds_one_stream_path_sensor_per_camera(sensor, monkeypatch, options, url):
     monkeypatch.setattr(sensor, "build_device_info", lambda coordinator, cam_id: {})
     monkeypatch.setattr(sensor, "add_entities_when_ready", lambda *args, **kwargs: None)
 
     class Entry:
         entry_id = "e1"
-        options = {"bridge_host": "192.0.2.20", "bridge_port": 8554}
 
         def async_on_unload(self, func):
             pass
@@ -167,12 +180,13 @@ def test_setup_adds_one_stream_path_sensor_per_camera(sensor, monkeypatch):
         data = {sensor.DOMAIN: {"e1": {"session": FakeSession(FakeResponse(DOC)), "coordinators": {
             "cam1": FakeCamCoordinator(), "cam2": FakeCamCoordinator()}}}}
 
+    Entry.options = options
     added = []
     asyncio.run(sensor.async_setup_entry(Hass(), Entry(), lambda entities: added.extend(entities)))
     paths = [e for e in added if isinstance(e, sensor.AventStreamPathSensor)]
     assert sorted(e._cam_id for e in paths) == ["cam1", "cam2"]
     assert paths[0].coordinator is paths[1].coordinator  # one status poll per entry
-    assert paths[0].coordinator._url == "http://192.0.2.20:8555/status"
+    assert paths[0].coordinator._url == url
 
 
 def test_an_added_sensor_polls_at_once(sensor, monkeypatch):

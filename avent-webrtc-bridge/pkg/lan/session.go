@@ -36,6 +36,26 @@ const (
 // dialPort is a variable so tests can point Dial at a local listener.
 var dialPort = Port
 
+// Why a handshake failed, for errors.Is. The bridge's status names these
+// rather than an error's text, which can carry the monitor's address.
+var (
+	// ErrWrongKey: the monitor's answer does not authenticate or decrypt
+	// under the local key (a stale key, or another device at that address).
+	ErrWrongKey = errors.New("wrong local key")
+	// ErrOtherDevice: a 3.3 answer names another device.
+	ErrOtherDevice = errors.New("another device")
+	// ErrNegotiation: the answer to the key negotiation is not one.
+	ErrNegotiation = errors.New("key negotiation failed")
+)
+
+// kindError gives err a kind for errors.Is and keeps err's own text.
+type kindError struct{ kind, err error }
+
+func (e kindError) Error() string   { return e.err.Error() }
+func (e kindError) Unwrap() []error { return []error{e.kind, e.err} }
+
+func withKind(kind, err error) error { return kindError{kind, err} }
+
 // nonceSource supplies the negotiation's nonce; tests pin it.
 var nonceSource io.Reader = rand.Reader
 
@@ -153,7 +173,7 @@ func (s *Session) negotiate(localKey []byte) error {
 		return fmt.Errorf("lan: neg response: %w", err)
 	}
 	if h.Cmd != CmdSessKeyNegResp {
-		return fmt.Errorf("lan: expected cmd %d, got %d", CmdSessKeyNegResp, h.Cmd)
+		return withKind(ErrNegotiation, fmt.Errorf("lan: expected cmd %d, got %d", CmdSessKeyNegResp, h.Cmd))
 	}
 	if s.Version != V34 {
 		// 6699 frames from the monitor carry a retcode inside the encryption;
@@ -162,13 +182,13 @@ func (s *Session) negotiate(localKey []byte) error {
 		payload = StripRetcode(payload)
 	}
 	if len(payload) < nonceLen+sha256.Size {
-		return errors.New("lan: negotiation response too short")
+		return withKind(ErrNegotiation, errors.New("lan: negotiation response too short"))
 	}
 	remoteNonce := payload[:nonceLen]
 
 	want := hmacSHA256(localKey, localNonce)
 	if !hmac.Equal(want, payload[nonceLen:nonceLen+sha256.Size]) {
-		return errors.New("lan: negotiation HMAC mismatch, wrong localKey")
+		return withKind(ErrWrongKey, errors.New("lan: negotiation HMAC mismatch, wrong localKey"))
 	}
 
 	if err := s.sendWithKey(localKey, CmdSessKeyNegFinish, hmacSHA256(localKey, remoteNonce)); err != nil {
@@ -223,12 +243,12 @@ func (s *Session) prove33(localKey []byte) error {
 		var doc map[string]any
 		if json.Unmarshal(bytes.TrimSpace(payload), &doc) != nil {
 			if unreadable++; unreadable >= 2 {
-				return errors.New("lan: 3.3 answers do not decrypt under the localKey: another device, or a stale key")
+				return withKind(ErrWrongKey, errors.New("lan: 3.3 answers do not decrypt under the localKey: another device, or a stale key"))
 			}
 			continue
 		}
 		if id, ok := doc["devId"].(string); ok && s.DeviceID != "" && id != s.DeviceID {
-			return errors.New("lan: the 3.3 answer names another device")
+			return withKind(ErrOtherDevice, errors.New("lan: the 3.3 answer names another device"))
 		}
 		return nil
 	}
