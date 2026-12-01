@@ -67,8 +67,9 @@ func (cs *CameraStream) immEligible() (bool, string) {
 
 // tryIMM streams with imm over cloud signalling when the stream may. Like
 // tryLAN, it reports done when the webrtc session must not start, and holds no
-// lock while the attempt waits.
-func (cs *CameraStream) tryIMM(gen uint64) (done bool) {
+// lock while the attempt waits. lanWhy is tryLAN's reason in this start, which
+// the status keeps when imm fails too.
+func (cs *CameraStream) tryIMM(gen uint64, lanWhy string) (done bool) {
 	ok, reason := cs.immEligible()
 	if !ok {
 		if reason != "" {
@@ -104,9 +105,14 @@ func (cs *CameraStream) tryIMM(gen uint64) (done bool) {
 		cs.server.startIMMCooldown(cs.camera.DeviceID)
 		core.Logger.Warn().Msgf("imm over cloud signalling failed for %s at %s: %v; using webrtc cloud signalling, imm skipped for %v",
 			cs.camera.DeviceName, immStep(err), err, immCooldownPeriod)
+		note := "imm did not start (" + immStep(err) + "), webrtc cloud signalling"
+		if lanWhy != "" {
+			note = lanWhy + "; " + note
+		}
+		cs.noteFallback(note)
 		return false
 	}
-	cs.markActive()
+	cs.markActive(PathIMM)
 	if len(cs.clients) == 0 { // the last client left during the attempt
 		cs.scheduleShutdown()
 	}
@@ -143,6 +149,7 @@ func (cs *CameraStream) immDied(source lanStreamer, err error) {
 	cs.server.startIMMCooldown(cs.camera.DeviceID)
 	core.Logger.Warn().Msgf("Stream with imm over cloud signalling for %s died: %v; using webrtc cloud signalling for %v",
 		cs.camera.DeviceName, err, immCooldownPeriod)
+	cs.noteFallback("imm died (" + immStep(err) + "), webrtc cloud signalling")
 	clients := cs.teardownLocked()
 	cs.mutex.Unlock()
 	closeClients(clients)

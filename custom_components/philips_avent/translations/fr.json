@@ -61,15 +61,23 @@
           "bridge_host": "Hôte du pont",
           "bridge_port": "Port RTSP du pont",
           "talkback": "Audio bidirectionnel (interphone)",
-          "lan_streaming": "Streaming sur le réseau local"
+          "lan_streaming": "Streaming sur le réseau local",
+          "rtsp_auth": "Mot de passe sur les flux RTSP"
         },
         "data_description": {
           "bridge_host": "Emplacement où Home Assistant peut joindre le pont WebRTC. Laissez localhost si vous utilisez l'add-on ; indiquez le nom du conteneur ou l'adresse IP si vous exécutez le pont ailleurs vous-même.",
           "bridge_port": "Port sur lequel le pont WebRTC écoute (par défaut : 38554)",
           "talkback": "Activez pour parler dans la pièce, depuis Home Assistant 2026.11 (aperçu Labs, HTTPS et WebRTC) ou un autre client qui envoie de l'audio sur le flux. Avec l'option Talkback mode de l'add-on réglée sur on_demand, sa valeur par défaut, l'audio bidirectionnel n'est demandé au moniteur que pendant qu'on parle ; avec session, et par défaut si vous exécutez le pont vous-même sans l'add-on, chaque flux le demande, ce qui fait que le moniteur arrête une berceuse en cours et la redémarre depuis le début quand vous fermez le flux.",
-          "lan_streaming": "Diffuser via le réseau local lorsque le moniteur le permet. Désactivez-le si votre flux a cessé de fonctionner après une mise à jour."
+          "lan_streaming": "Diffuser via le réseau local lorsque le moniteur le permet. Désactivez-le si votre flux a cessé de fonctionner après une mise à jour.",
+          "rtsp_auth": "Le pont demande un mot de passe à chaque client RTSP, que Home Assistant crée et met dans l'URL du flux de la caméra. Nécessite le pont 2026.12.0 ou plus récent (un pont plus ancien l'ignore) ; voir « Who can reach the RTSP stream » dans le README."
         }
       }
+    }
+  },
+  "issues": {
+    "rtsp_password_not_enforced": {
+      "title": "Le pont ne demande pas le mot de passe RTSP",
+      "description": "« Mot de passe sur les flux RTSP » est activé, mais le pont à {bridge} répond à une requête RTSP sans mot de passe au lieu de la refuser : toute personne qui atteint son port peut donc toujours voir et entendre la caméra. Un pont antérieur à {version} ignore le mot de passe : mettez à jour l'add-on du pont, ou votre image du pont, vers {version} ou plus récent. S'il est à jour, redémarrez-le pour qu'il lise la nouvelle configuration du pont. Ce problème disparaît de lui-même dans la demi-heure une fois que le pont demande le mot de passe. Recharger l'intégration l'efface tout de suite ; il revient environ une minute plus tard si le pont ne demande toujours pas le mot de passe."
     }
   },
   "entity": {
@@ -100,6 +108,15 @@
           "deep": "Sommeil profond",
           "out": "Hors du lit",
           "settling": "Initialisation"
+        }
+      },
+      "stream_path": {
+        "name": "Chemin du flux",
+        "state": {
+          "local": "Local",
+          "imm": "imm (signalisation cloud)",
+          "webrtc": "WebRTC",
+          "idle": "Inactif"
         }
       },
       "device_errors": {

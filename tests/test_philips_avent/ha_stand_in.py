@@ -3,8 +3,8 @@
 The rest of the suite keeps Home Assistant out by testing pure helpers. A few
 decisions live in the coordinator itself, where a wrong one changes what a
 monitor on protocol 3.3 does, so those tests load the real module here. The
-stand-in covers only the names the coordinator, the LAN client and the camera
-entity import.
+stand-in covers only the names the coordinator, the LAN client, the camera
+entity and the entry setup import.
 
 Never used where Home Assistant is installed: the stand-in must not shadow the
 real package, so those tests are reported as skipped there, not run. tinytuya
@@ -82,6 +82,25 @@ class _Names:
         return name.lower()
 
 
+class RegistryEntry:
+    """An entity registry entry: the fields the integration reads."""
+
+    def __init__(self, entity_id, unique_id, config_entry_id, disabled_by=None):
+        self.entity_id, self.unique_id, self.config_entry_id = entity_id, unique_id, config_entry_id
+        self.domain = entity_id.split(".", 1)[0]
+        self.disabled_by = disabled_by
+
+
+class EntityRegistry:
+    """Home Assistant's entity registry, as a dict of entries by entity id that tests fill."""
+
+    def __init__(self):
+        self.entities: dict[str, RegistryEntry] = {}
+
+    def async_get(self, entity_id):
+        return self.entities.get(entity_id)
+
+
 class ConfigEntryAuthFailed(Exception):
     pass
 
@@ -98,6 +117,19 @@ class Camera:
         self.stream = None
 
 
+class IssueRegistry:
+    """Home Assistant's repair issues, as a dict of issue id -> its arguments."""
+
+    def __init__(self):
+        self.issues = {}
+
+    def async_create_issue(self, hass, domain, issue_id, **kwargs):
+        self.issues[(domain, issue_id)] = kwargs
+
+    def async_delete_issue(self, hass, domain, issue_id):
+        self.issues.pop((domain, issue_id), None)
+
+
 async def _no_ffmpeg(*args, **kwargs):
     raise AssertionError("tests replace ffmpeg's async_get_image")
 
@@ -108,6 +140,8 @@ def _stand_in_modules() -> dict[str, types.ModuleType]:
         mod.__dict__.update(attrs)
         return mod
 
+    registry = EntityRegistry()
+    issues = IssueRegistry()
     modules = {
         "homeassistant": module("homeassistant"),
         "homeassistant.core": module("homeassistant.core", HomeAssistant=object, callback=lambda func: func),
@@ -127,6 +161,22 @@ def _stand_in_modules() -> dict[str, types.ModuleType]:
             CoordinatorEntity=CoordinatorEntity,
         ),
         "homeassistant.helpers.entity_platform": module("homeassistant.helpers.entity_platform", AddEntitiesCallback=object),
+        "homeassistant.helpers.entity_registry": module(
+            "homeassistant.helpers.entity_registry",
+            EVENT_ENTITY_REGISTRY_UPDATED="entity_registry_updated",
+            registry=registry,
+            async_get=lambda hass: registry,
+            async_entries_for_config_entry=lambda reg, entry_id: [
+                e for e in reg.entities.values() if e.config_entry_id == entry_id
+            ],
+        ),
+        "homeassistant.helpers.issue_registry": module(
+            "homeassistant.helpers.issue_registry",
+            async_create_issue=issues.async_create_issue,
+            async_delete_issue=issues.async_delete_issue,
+            IssueSeverity=_Names(),
+            registry=issues,
+        ),
         "homeassistant.config_entries": module("homeassistant.config_entries", ConfigEntry=object),
         "homeassistant.const": module(
             "homeassistant.const",

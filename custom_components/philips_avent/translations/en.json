@@ -61,15 +61,23 @@
           "bridge_host": "Bridge host",
           "bridge_port": "Bridge RTSP port",
           "talkback": "Two-way audio (talkback)",
-          "lan_streaming": "LAN streaming"
+          "lan_streaming": "LAN streaming",
+          "rtsp_auth": "Password on the RTSP streams"
         },
         "data_description": {
           "bridge_host": "Where Home Assistant can reach the WebRTC bridge. Leave it as localhost when you use the add-on; set the container name or IP address if you run the bridge yourself, elsewhere.",
           "bridge_port": "Port the WebRTC bridge listens on (default: 38554)",
           "talkback": "Turn this on to talk to the room, from Home Assistant 2026.11 (Labs preview, HTTPS and WebRTC) or another client that sends audio on the stream. With the add-on's Talkback mode set to on_demand, its default, the monitor is asked for two-way audio only while someone talks; with session, and by default when you run the bridge yourself without the add-on, every stream asks for it, which makes the monitor stop a playing lullaby and restart it from the beginning when you close the stream.",
-          "lan_streaming": "Stream over the local network when the monitor allows it. Turn it off if your stream stopped working after updating."
+          "lan_streaming": "Stream over the local network when the monitor allows it. Turn it off if your stream stopped working after updating.",
+          "rtsp_auth": "The bridge asks every RTSP client for a password, which Home Assistant makes and puts in the camera's stream URL. Needs the bridge 2026.12.0 or later (an older bridge ignores it); see \"Who can reach the RTSP stream\" in the README."
         }
       }
+    }
+  },
+  "issues": {
+    "rtsp_password_not_enforced": {
+      "title": "The bridge does not ask for the RTSP password",
+      "description": "\"Password on the RTSP streams\" is on, but the bridge at {bridge} answers an RTSP request without the password instead of refusing it, so anyone who can reach its port can still watch and hear the camera. A bridge older than {version} ignores the password: update the bridge add-on, or your bridge image, to {version} or later. If it is up to date, restart it so it reads the new bridge config. This issue goes away by itself within half an hour once the bridge asks for the password. Reloading the integration clears it at once; it comes back about a minute later if the bridge still does not ask."
     }
   },
   "entity": {
@@ -100,6 +108,15 @@
           "deep": "Deep sleep",
           "out": "Out of bed",
           "settling": "Settling"
+        }
+      },
+      "stream_path": {
+        "name": "Stream path",
+        "state": {
+          "local": "Local",
+          "imm": "imm (cloud signalling)",
+          "webrtc": "WebRTC",
+          "idle": "Idle"
         }
       },
       "device_errors": {
