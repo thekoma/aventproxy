@@ -13,6 +13,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	kcp "github.com/xtaci/kcp-go/v5"
 )
 
 const (
@@ -89,6 +91,10 @@ type ClientConfig struct {
 	// conversation delivers after the login. Nothing reads those messages;
 	// whether any came tells a refused login from a silent path.
 	OnControl func(n int)
+	// OnControlMessage, when set, is given every control message the monitor
+	// sends, decrypted: the answers to the startup sequence and to a talk.
+	// For diagnostics; it runs on the control conversation's reader.
+	OnControlMessage func(msg []byte)
 }
 
 // Client streams from one monitor over the local network, without the cloud.
@@ -108,6 +114,10 @@ type Client struct {
 	// lastMedia is when any conversation last delivered a media message, as
 	// time since epoch.
 	lastMedia atomic.Int64
+	// convs is every conversation besides control, by id: the monitor's media
+	// and the talk's (talk.go). Under mu.
+	convs map[uint32]*kcp.UDPSession
+	talk  talkState
 }
 
 // mediaReader is what consume and awaitReply need from a KCP conversation.
@@ -119,6 +129,7 @@ type mediaReader interface {
 // NewClient prepares a client; nothing touches the network until Start.
 func NewClient(cfg ClientConfig) *Client {
 	c := &Client{cfg: cfg, epoch: time.Now()}
+	c.talk.onMessage = cfg.OnControlMessage
 	c.markMedia()
 	return c
 }
@@ -241,7 +252,10 @@ func (c *Client) stream(life, setup context.Context, sock *net.UDPConn, peer *ne
 	if err := c.hold(control); err != nil {
 		return err
 	}
-	if err := login(setup, control, aesKey, LoginToken(c.cfg.Password, c.cfg.LocalKey), c.startupGap(), c.cfg.OnControl, c.cfg.Clarity); err != nil {
+	// The answers a talk needs come on the control conversation, during the
+	// login and after it.
+	tap := controlTap{control, func(raw []byte) { c.talk.controlMessage(aesKey, raw) }}
+	if err := login(setup, tap, aesKey, LoginToken(c.cfg.Password, c.cfg.LocalKey), c.startupGap(), c.cfg.OnControl, c.cfg.Clarity); err != nil {
 		return err
 	}
 	// The waits left a read deadline on the conversation; drainControl reads
@@ -250,9 +264,77 @@ func (c *Client) stream(life, setup context.Context, sock *net.UDPConn, peer *ne
 		return err
 	}
 	c.markMedia() // the idle clock starts with the stream, not with NewClient
-	go c.drainControl(life, control)
+	c.talk.ready(life, control, aesKey, func(conv uint32) (io.Writer, error) {
+		return c.conversation(life, router, peer, aesKey, conv)
+	})
+	go c.drainControl(life, tap)
 	go c.attachMedia(life, router, peer, aesKey)
 	return nil
+}
+
+// controlTap hands every message read from the control conversation to
+// onMessage before its reader gets it.
+type controlTap struct {
+	controlConn
+	onMessage func(raw []byte)
+}
+
+func (t controlTap) Read(p []byte) (int, error) {
+	n, err := t.controlConn.Read(p)
+	if n > 0 {
+		t.onMessage(p[:n])
+	}
+	return n, err
+}
+
+// StartTalk asks the monitor to open its speaker, as the app's talk button
+// does, and returns the talk that carries the audio. It waits up to 8 seconds
+// for the answer; whatever fails once the request went out, the stop follows,
+// so the speaker is not left open. One talk at a time.
+func (c *Client) StartTalk(ctx context.Context) (*Talk, error) {
+	return c.talk.start(ctx)
+}
+
+// TalkReady says why StartTalk would fail before asking the monitor: nil when
+// the session is streaming, the monitor told its audio format, and no talk
+// is running.
+func (c *Client) TalkReady() error {
+	return c.talk.readyErr()
+}
+
+// AudioInfo is the monitor's answer to QueryAudioInfo, once it came.
+func (c *Client) AudioInfo() (AudioInfo, bool) {
+	c.talk.mu.Lock()
+	defer c.talk.mu.Unlock()
+	return c.talk.audio, c.talk.haveAudio
+}
+
+// conversation returns the session for conv, opening it, with a reader, when
+// it is new: the monitor opens the media conversations, and a talk opens its
+// own unless the monitor already did.
+func (c *Client) conversation(ctx context.Context, router *packetRouter, peer *net.UDPAddr, aesKey []byte, conv uint32) (*kcp.UDPSession, error) {
+	c.mu.Lock()
+	if s, ok := c.convs[conv]; ok {
+		c.mu.Unlock()
+		return s, nil
+	}
+	if c.closed {
+		c.mu.Unlock()
+		return nil, net.ErrClosed
+	}
+	s, err := newKCP(router, conv, peer)
+	if err != nil {
+		c.mu.Unlock()
+		return nil, err
+	}
+	if c.convs == nil {
+		c.convs = make(map[uint32]*kcp.UDPSession)
+	}
+	c.convs[conv] = s
+	c.closers = append(c.closers, s)
+	c.mu.Unlock()
+	go c.consume(ctx, s, aesKey)
+	return s, nil
 }
 
 // hold hands r to Close, or closes it at once if Close has already run.
@@ -280,15 +362,13 @@ func (c *Client) attachMedia(ctx context.Context, router *packetRouter, peer *ne
 			if conv == convControl {
 				continue
 			}
-			stream, err := newKCP(router, conv, peer)
-			if err != nil {
-				c.fail(ctx, fmt.Errorf("lan: media conversation %d: %w", conv, err))
+			if _, err := c.conversation(ctx, router, peer, aesKey, conv); err != nil {
+				if !errors.Is(err, net.ErrClosed) {
+					c.fail(ctx, fmt.Errorf("lan: media conversation %d: %w", conv, err))
+				}
 				return
 			}
-			if c.hold(stream) != nil {
-				return
-			}
-			go c.consume(ctx, stream, aesKey)
+			c.talk.sawMedia(conv)
 		}
 	}
 }
