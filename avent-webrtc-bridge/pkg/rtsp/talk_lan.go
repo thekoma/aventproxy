@@ -17,8 +17,8 @@ import (
 // talk button opens it, and no second session (and no cloud) is needed. When
 // the stream runs on webrtc, or its session cannot talk, a talk opens its
 // webrtc session as before. The talk itself was tried on two monitors with
-// pkg/lan's client (see pkg/lan/talk.go); a talk through this path, from an
-// RTSP client, has not been tried on a monitor yet.
+// pkg/lan's client (see pkg/lan/talk.go), and through this path on an SCD951
+// (01-12-2026), with go2rtc 1.9.15 sending a file to the backchannel.
 
 // lanTalk is a talk running on a LAN or imm session (lan.Talk).
 type lanTalk interface {
