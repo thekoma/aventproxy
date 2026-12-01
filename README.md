@@ -20,6 +20,7 @@ Home Assistant integration for Philips Avent SCD973/SCD923 baby monitors, provid
 | 🎵 Lullabies | Buttons + Number | Play/pause/stop/next/prev + volume |
 | 🏃 Motion Alert | Switch | Motion detection on/off |
 | 🔊 Sound Alert | Switch | Sound detection on/off |
+| 🎚️ Motion sensitivity, Sound sensitivity | Select (configuration) | Low, medium or high, once the monitor reports it |
 | 🏃 Motion Detected | Binary Sensor | Fires when motion is detected (auto-clears after 30s) |
 | 🔊 Sound Detected | Binary Sensor | Fires when sound is detected (auto-clears after 30s) |
 | 🔒 Privacy Mode | Switch | Camera on/off |

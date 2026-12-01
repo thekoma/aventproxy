@@ -150,6 +150,10 @@ def _stand_in_modules() -> dict[str, types.ModuleType]:
             BinarySensorDeviceClass=_Names(),
             BinarySensorEntity=type("BinarySensorEntity", (), {}),
         ),
+        "homeassistant.components.select": module(
+            "homeassistant.components.select",
+            SelectEntity=type("SelectEntity", (), {}),
+        ),
         "homeassistant.components.sensor": module(
             "homeassistant.components.sensor",
             SensorDeviceClass=_Names(),

@@ -53,6 +53,11 @@ DPS_MOTION_SWITCH = "134"
 DPS_MOTION_SENSITIVITY = "106"
 DPS_SOUND_SWITCH = "139"
 DPS_SOUND_SENSITIVITY = "140"
+# Both are Tuya enums "0"/"1"/"2", stored and written as strings. The Philips app
+# (1.9.1) writes "0" for low, "1" for mid and "2" for high to both (its
+# MotionMonitorSensitivityMode and SoundSensitivityMode); switching detection off
+# is DPS 134/139, not a sensitivity value.
+SENSITIVITY_VALUES = {"low": "0", "medium": "1", "high": "2"}
 DPS_LULLABY_CONTROL = "201"
 DPS_LULLABY_VOLUME = "209"
 DPS_LULLABY_MODE = "203"
@@ -169,6 +174,14 @@ CONF_TALKBACK = "talkback"
 DEFAULT_TALKBACK = False
 CONF_LAN_STREAMING = "lan_streaming"
 DEFAULT_LAN_STREAMING = True
+
+
+def sensitivity_option(value) -> str | None:
+    """The select option for a sensitivity DPS value ("0"/"1"/"2", also as int), or None."""
+    for option, raw in SENSITIVITY_VALUES.items():
+        if str(value) == raw:
+            return option
+    return None
 
 
 def lullaby_report_id(raw: object) -> int | None:
