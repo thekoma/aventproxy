@@ -73,13 +73,13 @@ client.set_dps("YOUR_DEVICE_ID", {"201": "play"})   # play lullaby
 
 | ID | Code | Name | Type | Mode | Values/Range |
 |----|------|------|------|------|-------------|
-| 106 | `motion_sensitivity` | Motion sensitivity | enum | rw | `0` (off), `1` (low), `2` (high) |
+| 106 | `motion_sensitivity` | Motion sensitivity | enum | rw | `0` (low), `1` (mid), `2` (high), per the Philips app 1.9.1 |
 | 134 | `motion_switch` | Motion alert on/off | bool | rw | true/false |
 | 168 | `motion_area_switch` | Area detection on | bool | rw | true/false |
 | 169 | `motion_area` | Detection area | string | rw | JSON: `{"num":1,"region0":{"x":0,"y":0,"xlen":100,"ylen":100}}` |
 | 250 | `motion_detection` | Motion event (read-only) | string | ro | event data |
 | 139 | `decibel_switch` | Sound detection on/off | bool | rw | true/false |
-| 140 | `decibel_sensitivity` | Sound sensitivity | enum | rw | `0` (off), `1` (low), `2` (high) |
+| 140 | `decibel_sensitivity` | Sound sensitivity | enum | rw | `0` (low), `1` (mid), `2` (high), per the Philips app 1.9.1 |
 | 141 | `decibel_upload` | Sound event (read-only) | string | ro | `decibel_upload` when triggered |
 | 239 | `monitor_sensitivity` | Background monitoring | enum | rw | `0`, `1`, `2`, `3` |
 
