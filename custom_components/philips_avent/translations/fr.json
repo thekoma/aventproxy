@@ -60,12 +60,14 @@
         "data": {
           "bridge_host": "Hôte du pont",
           "bridge_port": "Port RTSP du pont",
+          "lan_talk": "Audio bidirectionnel sur le réseau local",
           "talkback": "Audio bidirectionnel (interphone)",
           "lan_streaming": "Streaming sur le réseau local"
         },
         "data_description": {
           "bridge_host": "Emplacement où Home Assistant peut joindre le pont WebRTC. Laissez localhost si vous utilisez l'add-on ; indiquez le nom du conteneur ou l'adresse IP si vous exécutez le pont ailleurs vous-même.",
           "bridge_port": "Port sur lequel le pont WebRTC écoute (par défaut : 38554)",
+          "lan_talk": "Avec l'audio bidirectionnel activé et l'option Talkback mode de l'add-on réglée sur on_demand, la parole passe par la session LAN ou imm du flux, comme dans l'application Philips, au lieu d'ouvrir une session WebRTC via le cloud. Nécessite le pont 2026.12.0 ou plus récent (un pont plus ancien l'ignore) ; voir « Two-way audio over the LAN » dans le README.",
           "talkback": "Activez pour parler dans la pièce, depuis Home Assistant 2026.11 (aperçu Labs, HTTPS et WebRTC) ou un autre client qui envoie de l'audio sur le flux. Avec l'option Talkback mode de l'add-on réglée sur on_demand, sa valeur par défaut, l'audio bidirectionnel n'est demandé au moniteur que pendant qu'on parle ; avec session, et par défaut si vous exécutez le pont vous-même sans l'add-on, chaque flux le demande, ce qui fait que le moniteur arrête une berceuse en cours et la redémarre depuis le début quand vous fermez le flux.",
           "lan_streaming": "Diffuser via le réseau local lorsque le moniteur le permet. Désactivez-le si votre flux a cessé de fonctionner après une mise à jour."
         }
