@@ -91,10 +91,6 @@ type ClientConfig struct {
 	// conversation delivers after the login. Nothing reads those messages;
 	// whether any came tells a refused login from a silent path.
 	OnControl func(n int)
-	// OnControlMessage, when set, is given every control message the monitor
-	// sends, decrypted: the answers to the startup sequence and to a talk.
-	// For diagnostics; it runs on the control conversation's reader.
-	OnControlMessage func(msg []byte)
 }
 
 // Client streams from one monitor over the local network, without the cloud.
@@ -129,7 +125,6 @@ type mediaReader interface {
 // NewClient prepares a client; nothing touches the network until Start.
 func NewClient(cfg ClientConfig) *Client {
 	c := &Client{cfg: cfg, epoch: time.Now()}
-	c.talk.onMessage = cfg.OnControlMessage
 	c.markMedia()
 	return c
 }
@@ -300,13 +295,6 @@ func (c *Client) StartTalk(ctx context.Context) (*Talk, error) {
 // is running.
 func (c *Client) TalkReady() error {
 	return c.talk.readyErr()
-}
-
-// AudioInfo is the monitor's answer to QueryAudioInfo, once it came.
-func (c *Client) AudioInfo() (AudioInfo, bool) {
-	c.talk.mu.Lock()
-	defer c.talk.mu.Unlock()
-	return c.talk.audio, c.talk.haveAudio
 }
 
 // conversation returns the session for conv, opening it, with a reader, when

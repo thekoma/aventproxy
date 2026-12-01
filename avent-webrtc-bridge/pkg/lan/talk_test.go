@@ -727,15 +727,9 @@ func TestTalkOverTheSession(t *testing.T) {
 	loopbackMonitors(t)
 	cloud := newFakeCloud()
 	monitor := startTalkMonitor(t, 0x00030001)
-	var seen sync.Map
 	c := NewClient(ClientConfig{
 		DeviceID: "dev", LocalKey: "fake-local-key-0", Password: "fake-p2p-pass", UID: "uid",
 		Signaller: cloud, MotoID: "moto-1", HandshakeTimeout: 5 * time.Second,
-		OnControlMessage: func(msg []byte) {
-			if m, ok := parseCommand(msg); ok {
-				seen.Store(m.cmd, true)
-			}
-		},
 	})
 	defer c.Close()
 	go func() {
@@ -748,12 +742,6 @@ func TestTalkOverTheSession(t *testing.T) {
 		t.Fatalf("start: %v", err)
 	}
 	eventually(t, "the talk to be ready", func() bool { return c.TalkReady() == nil })
-	if info, ok := c.AudioInfo(); !ok || info.SampleRate() != 16000 {
-		t.Errorf("AudioInfo() = %+v, %v", info, ok)
-	}
-	if _, ok := seen.Load(uint16(cmdQueryAudioInfo)); !ok {
-		t.Error("OnControlMessage did not see the QueryAudioInfo answer")
-	}
 
 	talk, err := c.StartTalk(context.Background())
 	if err != nil {
@@ -761,6 +749,9 @@ func TestTalkOverTheSession(t *testing.T) {
 	}
 	if talk.Conv != 0x00030002 {
 		t.Errorf("talk conversation %#x", talk.Conv)
+	}
+	if talk.Format.Codec != CodecPCM || talk.Format.SampleRate() != 16000 {
+		t.Errorf("talk format %+v, want 16 kHz PCM from QueryAudioInfo", talk.Format)
 	}
 	talk.Write(make([]byte, 3*talkChunkBytes))
 	select {

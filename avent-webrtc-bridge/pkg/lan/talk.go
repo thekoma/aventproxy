@@ -308,8 +308,6 @@ type talkState struct {
 	busy      bool        // a talk is starting or running
 	wait      *talkWait
 	requests  uint32 // the last requestId a talk used
-	// onMessage, when set, sees every control message (ClientConfig.OnControlMessage).
-	onMessage func([]byte)
 }
 
 // talkWait is a talk start waiting for the answers to its request: on
@@ -344,12 +342,6 @@ func (s *talkState) controlMessage(key, raw []byte) {
 	plain, err := open(key, raw)
 	if err != nil {
 		return
-	}
-	s.mu.Lock()
-	onMessage := s.onMessage
-	s.mu.Unlock()
-	if onMessage != nil {
-		onMessage(plain)
 	}
 	m, ok := parseCommand(plain)
 	if !ok || m.typ != commandResponse {
