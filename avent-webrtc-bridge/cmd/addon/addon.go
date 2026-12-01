@@ -430,6 +430,15 @@ func runAddon(cmd *cobra.Command, args []string) error {
 	server.MobileClient = client
 	server.Talkback = cfg.Talkback
 	server.TalkbackMode = talkbackMode
+	// A client that asks for it with ?audio=aac (the integration's option for
+	// Home Assistant's HLS) gets an AAC copy of the audio; the others get the
+	// streams as before.
+	server.AACFFmpeg = rtsp.FindFFmpeg()
+	if server.AACFFmpeg == "" {
+		core.Logger.Info().Msg("No ffmpeg with AAC: a stream asked for with ?audio=aac carries G.711 audio only, which Home Assistant's HLS drops")
+	} else {
+		core.Logger.Info().Msg("A stream asked for with ?audio=aac carries an AAC copy of the audio for Home Assistant's HLS")
+	}
 	server.SpeakerOff = speakerOff
 	server.WebRTCAudio = webrtcAudio
 	server.CloudTransport = cloudTransport

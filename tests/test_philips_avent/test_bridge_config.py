@@ -129,6 +129,31 @@ class TestBuildBridgeConfig:
             "cameras",
         }
 
+    def test_options_carry_aac_audio(self):
+        # The option asks for AAC on the camera's stream URL (camera.py), not
+        # in the bridge config: the options flow and its strings have it.
+        import json
+        from pathlib import Path
+        component = Path(__file__).parent.parent.parent / "custom_components" / "philips_avent"
+        # Without any whitespace, so a reformat over several lines still matches.
+        flow = "".join((component / "config_flow.py").read_text(encoding="utf-8").split())
+        assert "vol.Optional(CONF_AAC_AUDIO,default=current_aac_audio):bool" in flow
+        assert "aac_audio" not in build_bridge_config(**self.BASE)
+        bridge_version = "2026.12.0"
+        for name in ("strings.json", "translations/en.json", "translations/fr.json"):
+            data = json.loads((component / name).read_text(encoding="utf-8"))["options"]["step"]["init"]
+            assert "aac_audio" in data["data"] and "aac_audio" in data["data_description"], name
+            # An older bridge ignores ?audio=aac, so the text names the first one that honours it.
+            assert bridge_version in data["data_description"]["aac_audio"], name
+            if name != "translations/fr.json":
+                assert data["data_description"]["aac_audio"].endswith(
+                    f"Needs the bridge {bridge_version} or later (an older bridge ignores it);"
+                    " see \"Sound in Home Assistant's own player (AAC)\" in the README."
+                ), name
+        readme = (component.parent.parent / "README.md").read_text(encoding="utf-8")
+        section = readme.split("#### Sound in Home Assistant's own player (AAC)", 1)[1].split("\n####", 1)[0]
+        assert f"Needs the bridge {bridge_version} or later; an older bridge ignores it." in section
+
     def test_cameras_use_the_shared_payload_builder(self):
         config = build_bridge_config(**self.BASE)
         assert config["cameras"] == [
