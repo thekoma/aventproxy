@@ -37,6 +37,9 @@ type BridgeConfig struct {
 	// LanStreaming is a pointer so an absent field means enabled.
 	LanStreaming *bool `json:"lan_streaming"`
 	BridgePort   int   `json:"bridge_port"`
+	// StatusPort serves the read-only /status for the integration's Stream
+	// path sensor; absent or 0 leaves it off.
+	StatusPort int `json:"status_port"`
 	// RTSPBind is optional: the --bind flag wins when it is given.
 	RTSPBind string   `json:"rtsp_bind_address"`
 	Cameras  []Camera `json:"cameras"`
@@ -427,6 +430,9 @@ func runAddon(cmd *cobra.Command, args []string) error {
 
 	server := rtsp.NewRTSPServer(port, storageManager)
 	server.BindAddress = bind
+	// The status for Home Assistant's "Stream path" sensor (pkg/rtsp/status.go):
+	// the integration asks for it only while such a sensor is enabled.
+	server.StatusPort = cfg.StatusPort
 	server.MobileClient = client
 	server.Talkback = cfg.Talkback
 	server.TalkbackMode = talkbackMode

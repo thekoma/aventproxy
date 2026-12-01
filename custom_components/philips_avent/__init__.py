@@ -8,10 +8,12 @@ from pathlib import Path
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import entity_registry as er
 
 from .api import PhilipsAventAPI, TuyaAPIError
+from .bridge_status import STREAM_PATH_UNIQUE_ID_SUFFIX, status_port
 from .const import (
     CONF_API_HOST,
     CONF_BRIDGE_PORT,
@@ -73,6 +75,13 @@ async def _write_bridge_config(
 ) -> None:
     """Write bridge config JSON for the add-on."""
     bridge_port = entry.options.get(CONF_BRIDGE_PORT, DEFAULT_BRIDGE_PORT)
+    # The bridge serves /status only while a Stream path sensor is enabled;
+    # _on_entity_change writes this again when one is enabled or disabled.
+    enabled_sensors = [
+        e.unique_id
+        for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+        if e.domain == "sensor" and e.disabled_by is None
+    ]
     bridge_config = build_bridge_config(
         signing_key=TUYA_SIGNING_KEY,
         sid=entry.data[CONF_SID],
@@ -88,6 +97,7 @@ async def _write_bridge_config(
         lan=lan,
         bridge_port=bridge_port,
         cameras=cameras,
+        status_port=status_port(bridge_port, enabled_sensors),
     )
     bridge_path = Path(hass.config.path(bridge_config_filename(entry.entry_id)))
     # Owner-only: the file carries a live Tuya session and /config is mounted
@@ -387,6 +397,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await async_setup_services(hass)
 
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+
+    @callback
+    def _on_entity_change(event) -> None:
+        # Enabling a Stream path sensor reloads the entry after 30 s, disabling one
+        # does not: rewrite the bridge config on either, so /status follows the sensor.
+        if event.data.get("action") != "update" or "disabled_by" not in event.data.get("changes", {}):
+            return
+        changed = er.async_get(hass).async_get(event.data["entity_id"])
+        if (
+            changed is not None
+            and changed.config_entry_id == entry.entry_id
+            and changed.unique_id.endswith(STREAM_PATH_UNIQUE_ID_SUFFIX)
+            and _live()
+        ):
+            entry.async_create_background_task(
+                hass, _rewrite_bridge_config(refetch=False), "philips_avent_bridge_config"
+            )
+
+    entry.async_on_unload(hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, _on_entity_change))
 
     return True
 
