@@ -23,6 +23,7 @@ Home Assistant integration for Philips Avent SCD973/SCD923 baby monitors, provid
 | 🏃 Motion Detected | Binary Sensor | Fires when motion is detected (auto-clears after 30s) |
 | 🔊 Sound Detected | Binary Sensor | Fires when sound is detected (auto-clears after 30s) |
 | 🔒 Privacy Mode | Switch | Camera on/off |
+| 🌡️ Temperature alert | Switch + Numbers (configuration) | On/off for both limits + the lower and upper limit, 0-40 °C, once the monitor reports them (the alarm is a Tuya cloud message, not an entity) |
 
 The video travels over your local network whenever the bridge can reach the monitor directly. On monitors that allow it, the signalling that starts a stream stays local too, so no cloud call is needed. See [Local streaming](#local-streaming) below.
 
@@ -227,6 +228,8 @@ If the monitor is paired again and gets a new local key, the next cloud poll pic
 | 209 | `play_volume` | Volume | 1–100 |
 | 134 | `motion_switch` | Motion alert | on/off |
 | 139 | `decibel_switch` | Sound alert | on/off |
+| 231 | `temp_max_switch` | Temperature alert, both limits | on/off |
+| 233 / 234 | `temp_max_cvalue` / `temp_min_cvalue` | Temperature alert upper / lower limit | °C × 100, step 100 |
 | 237 | `privacy_switch` | Privacy mode | 0/1 |
 
 Full reference: [examples/DPS_REFERENCE.md](examples/DPS_REFERENCE.md)

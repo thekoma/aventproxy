@@ -162,6 +162,9 @@
       },
       "cry_alert": {
         "name": "Cry Alert"
+      },
+      "temp_alert": {
+        "name": "Temperature alert"
       }
     },
     "number": {
@@ -173,6 +176,12 @@
       },
       "awake_alert_delay": {
         "name": "Awake Alert Delay"
+      },
+      "temp_high_threshold": {
+        "name": "Temperature alert upper limit"
+      },
+      "temp_low_threshold": {
+        "name": "Temperature alert lower limit"
       }
     },
     "select": {
