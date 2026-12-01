@@ -22,8 +22,9 @@ import (
 
 // Control commands this file sends or reads.
 const (
-	cmdQueryAudioInfo = 2
-	cmdAudioSpeaker   = 8
+	cmdQueryAudioInfo  = 2
+	cmdAudioSpeaker    = 8
+	cmdProtocolVersion = 10
 
 	// commandHeaderLen is magic, requestId, type, cmd (u16), sub (u16) and
 	// the payload length, all little-endian.
@@ -68,9 +69,13 @@ var (
 	ErrTalkNotReady = errors.New("lan: session cannot talk yet")
 	ErrTalkBusy     = errors.New("lan: a talk is already running")
 	ErrTalkNoReply  = errors.New("lan: the monitor did not answer the talk request")
+	// ErrTalkUnsupported is a monitor whose protocol major version is 2 or
+	// more, which the app does not talk to (NetProtocolSupported).
+	ErrTalkUnsupported = errors.New("lan: the monitor's protocol version has no talk")
 )
 
-// TalkRefusedError is a command-8 answer whose result is not 1.
+// TalkRefusedError is a command-8 answer whose result is neither success nor
+// the interim answer of protocol 1.1 (talkVersion.outcome).
 type TalkRefusedError struct {
 	Result  uint32
 	Payload []byte
@@ -89,6 +94,59 @@ func (e *TalkRefusedError) Error() string {
 // the talk channel in the lower half fits both. The live test settles it.
 func talkConversation(mediaConv uint32) uint32 {
 	return mediaConv&^0xffff | talkChannel
+}
+
+// talkVersion is the monitor's protocol version, as it answers command 10
+// during the startup sequence: one little-endian word, major in the upper
+// half and minor in the lower (the app's OnCommandPackageRecved). An SCD923
+// answers 01 00 01 00 (1.1), an SCD951 02 00 01 00 (1.2).
+type talkVersion struct{ major, minor uint32 }
+
+func (v talkVersion) String() string { return fmt.Sprintf("%d.%d", v.major, v.minor) }
+
+// parseVersion reads a command-10 answer's payload.
+func parseVersion(payload []byte) (talkVersion, bool) {
+	if len(payload) < 4 {
+		return talkVersion{}, false
+	}
+	w := binary.LittleEndian.Uint32(payload)
+	return talkVersion{major: w >> 16, minor: w & 0xffff}, true
+}
+
+// What a command-8 answer means for the talk.
+type talkOutcome int
+
+const (
+	talkRefused talkOutcome = iota
+	talkAgreed
+	talkPending // keep waiting for the next answer
+)
+
+// outcome reads a command-8 answer's result word the way the app's
+// onAudioTalk does for the monitor's version: before 1.1 1 is success; on
+// 1.1 1 is interim (keep waiting), 3 success and 2 failure; from 1.2 on 1 or
+// 4 is success and 2 failure. The app sends talk audio only after a success.
+// A session without a version answer is read as before 1.1 (version zero).
+// A result the app does not name counts as refused here.
+func (v talkVersion) outcome(result uint32) talkOutcome {
+	switch {
+	case v.major < 1 || v.major == 1 && v.minor < 1:
+		if result == 1 {
+			return talkAgreed
+		}
+	case v.major == 1 && v.minor == 1:
+		switch result {
+		case 1:
+			return talkPending
+		case 3:
+			return talkAgreed
+		}
+	default:
+		if result == 1 || result == 4 {
+			return talkAgreed
+		}
+	}
+	return talkRefused
 }
 
 // AudioInfo is the monitor's answer to QueryAudioInfo: its codec and the
@@ -230,18 +288,23 @@ type talkState struct {
 	haveMedia bool
 	audio     AudioInfo
 	haveAudio bool
-	busy      bool // a talk is starting or running
+	version   talkVersion // the answer to command 10; zero until it came
+	busy      bool        // a talk is starting or running
 	wait      *talkWait
 	requests  uint32 // the last requestId a talk used
 	// onMessage, when set, sees every control message (ClientConfig.OnControlMessage).
 	onMessage func([]byte)
 }
 
-// talkWait is a talk start waiting for the answer to its request.
+// talkWait is a talk start waiting for the answers to its request: on
+// protocol 1.1 an interim one comes before the result.
 type talkWait struct {
 	requestID uint32
 	reply     chan []byte
 }
+
+// talkWaitAnswers bounds the answers a start keeps; more are dropped.
+const talkWaitAnswers = 4
 
 // ready records what the talk needs from a session that has logged in.
 func (s *talkState) ready(life context.Context, control io.Writer, key []byte, open func(uint32) (io.Writer, error)) {
@@ -283,10 +346,16 @@ func (s *talkState) controlMessage(key, raw []byte) {
 		if info, ok := parseAudioInfo(m.payload); ok {
 			s.audio, s.haveAudio = info, true
 		}
+	case cmdProtocolVersion:
+		if v, ok := parseVersion(m.payload); ok && m.sub == 0 {
+			s.version = v
+		}
 	case cmdAudioSpeaker:
 		if w := s.wait; w != nil && w.requestID == m.requestID {
-			s.wait = nil
-			w.reply <- append([]byte(nil), m.payload...)
+			select {
+			case w.reply <- append([]byte(nil), m.payload...):
+			default:
+			}
 		}
 	}
 }
@@ -302,6 +371,8 @@ func (s *talkState) readyLocked() error {
 		return fmt.Errorf("%w: no answer to QueryAudioInfo", ErrTalkNotReady)
 	case !s.haveMedia:
 		return fmt.Errorf("%w: no media conversation yet", ErrTalkNotReady)
+	case s.version.major >= 2:
+		return fmt.Errorf("%w: %v", ErrTalkUnsupported, s.version)
 	case s.busy:
 		return ErrTalkBusy
 	}
@@ -351,42 +422,55 @@ func (s *talkState) start(ctx context.Context) (*Talk, error) {
 		s.requests = firstTalkRequest - 1
 	}
 	s.requests++
-	wait := &talkWait{requestID: s.requests, reply: make(chan []byte, 1)}
+	wait := &talkWait{requestID: s.requests, reply: make(chan []byte, talkWaitAnswers)}
 	s.wait = wait
-	life, media := s.life, s.mediaConv
+	life, media, version := s.life, s.mediaConv, s.version
 	s.mu.Unlock()
 
-	fail := func(err error) (*Talk, error) {
+	done := func() {
 		s.mu.Lock()
 		if s.wait == wait {
 			s.wait = nil
 		}
 		s.mu.Unlock()
+	}
+	fail := func(err error) (*Talk, error) {
+		done()
 		_ = s.finish()
 		return nil, err
 	}
 	if err := s.send(speakerCommand(wait.requestID, speakerStart)); err != nil {
 		return fail(fmt.Errorf("lan: talk request: %w", err))
 	}
+	// One limit for all answers, as the app waits 8 s for the result.
 	timer := time.NewTimer(talkReplyTimeout)
 	defer timer.Stop()
 	var reply []byte
-	select {
-	case reply = <-wait.reply:
-	case <-timer.C:
-		return fail(fmt.Errorf("%w within %v", ErrTalkNoReply, talkReplyTimeout))
-	case <-ctx.Done():
-		return fail(ctx.Err())
-	case <-life.Done():
-		return fail(net.ErrClosed)
-	}
-	if len(reply) < 8 || binary.LittleEndian.Uint32(reply[4:]) != 1 {
+	for agreed := false; !agreed; {
+		select {
+		case reply = <-wait.reply:
+		case <-timer.C:
+			if reply != nil {
+				return fail(fmt.Errorf("%w within %v, only the interim answer % x", ErrTalkNoReply, talkReplyTimeout, reply))
+			}
+			return fail(fmt.Errorf("%w within %v", ErrTalkNoReply, talkReplyTimeout))
+		case <-ctx.Done():
+			return fail(ctx.Err())
+		case <-life.Done():
+			return fail(net.ErrClosed)
+		}
 		var result uint32
 		if len(reply) >= 8 {
 			result = binary.LittleEndian.Uint32(reply[4:])
 		}
-		return fail(&TalkRefusedError{Result: result, Payload: reply})
+		switch outcome := version.outcome(result); {
+		case len(reply) < 8 || outcome == talkRefused:
+			return fail(&TalkRefusedError{Result: result, Payload: reply})
+		case outcome == talkAgreed:
+			agreed = true
+		}
 	}
+	done()
 	conv := talkConversation(media)
 	out, err := s.open(conv)
 	if err != nil {
@@ -397,6 +481,7 @@ func (s *talkState) start(ctx context.Context) (*Talk, error) {
 	s.mu.Unlock()
 	t := &Talk{
 		RequestID: wait.requestID,
+		Version:   version.String(),
 		Conv:      conv,
 		MediaConv: media,
 		Format:    format,
@@ -417,9 +502,10 @@ func (s *talkState) start(ctx context.Context) (*Talk, error) {
 type Talk struct {
 	// What the talk runs on, for the log.
 	RequestID       uint32
+	Version         string // the monitor's protocol version, 0.0 when it did not say
 	Conv, MediaConv uint32
 	Format          AudioInfo
-	Reply           []byte // the payload of the monitor's answer to the request
+	Reply           []byte // the payload of the answer that agreed to the talk
 
 	state *talkState
 	out   io.Writer
@@ -539,8 +625,8 @@ func (t *Talk) Err() error {
 
 // String describes the talk for the log.
 func (t *Talk) String() string {
-	return fmt.Sprintf("requestId %d, conversation %#x (media %#x), codec %#x, rate index %d, answer % x",
-		t.RequestID, t.Conv, t.MediaConv, t.Format.Codec, t.Format.SampleIndex, t.Reply)
+	return fmt.Sprintf("protocol %s, requestId %d, conversation %#x (media %#x), codec %#x, rate index %d, answer % x",
+		t.Version, t.RequestID, t.Conv, t.MediaConv, t.Format.Codec, t.Format.SampleIndex, t.Reply)
 }
 
 // Stats is how many frames went out and how many were dropped.

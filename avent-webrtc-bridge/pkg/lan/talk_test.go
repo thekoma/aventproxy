@@ -128,6 +128,8 @@ func TestMuLaw(t *testing.T) {
 type scriptedSpeaker struct {
 	state  *talkState
 	answer func(m controlMessage) []byte
+	// answers, when set, gives several answers to one request, in order.
+	answers func(m controlMessage) [][]byte
 
 	mu   sync.Mutex
 	sent []controlMessage
@@ -145,6 +147,21 @@ func (s *scriptedSpeaker) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	s.sent = append(s.sent, m)
 	s.mu.Unlock()
+	if m.cmd == cmdAudioSpeaker && s.answers != nil {
+		var sealed [][]byte
+		for _, reply := range s.answers(m) {
+			b, err := seal(testKey, reply)
+			if err != nil {
+				return 0, err
+			}
+			sealed = append(sealed, b)
+		}
+		go func() {
+			for _, b := range sealed {
+				s.state.controlMessage(testKey, b)
+			}
+		}()
+	}
 	if m.cmd == cmdAudioSpeaker && s.answer != nil {
 		if reply := s.answer(m); reply != nil {
 			sealed, err := seal(testKey, reply)
@@ -228,6 +245,132 @@ func talkReadyState(t *testing.T, reply []byte, answer func(controlMessage) []by
 	}
 	s.sawMedia(0x00030001)
 	return s, speaker, sink, &opened
+}
+
+// sayVersion delivers the monitor's command-10 answer with payload.
+func sayVersion(t *testing.T, s *talkState, payload []byte) {
+	t.Helper()
+	msg := command(0, cmdProtocolVersion, 0, payload)
+	binary.LittleEndian.PutUint32(msg[8:], commandResponse)
+	sealed, err := seal(testKey, msg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.controlMessage(testKey, sealed)
+}
+
+// The command-10 answers the two monitors gave on 01-12-2026: SCD923
+// 01 00 01 00, SCD951 02 00 01 00. Major is the upper half of the word.
+func TestProtocolVersionFromCommand10(t *testing.T) {
+	for _, tc := range []struct {
+		payload []byte
+		want    talkVersion
+	}{
+		{[]byte{1, 0, 1, 0}, talkVersion{1, 1}},
+		{[]byte{2, 0, 1, 0}, talkVersion{1, 2}},
+		{[]byte{0, 0, 2, 0}, talkVersion{2, 0}},
+	} {
+		var s talkState
+		sayVersion(t, &s, tc.payload)
+		if s.version != tc.want {
+			t.Errorf("% x: version %v, want %v", tc.payload, s.version, tc.want)
+		}
+	}
+	var s talkState
+	sayVersion(t, &s, []byte{1, 0, 1})
+	if s.version != (talkVersion{}) {
+		t.Errorf("a short answer gave version %v", s.version)
+	}
+}
+
+// The app talks only to major versions below 2; nothing is sent to others.
+func TestStartTalkRefusesProtocolMajor2(t *testing.T) {
+	s, speaker, _, _ := talkReadyState(t, audioInfoReply(0x81, 3, 1, 0), func(m controlMessage) []byte {
+		return answer(m, m.requestID, 1)
+	})
+	sayVersion(t, s, []byte{0, 0, 2, 0})
+	if err := s.readyErr(); !errors.Is(err, ErrTalkUnsupported) {
+		t.Errorf("TalkReady on 2.0 = %v, want ErrTalkUnsupported", err)
+	}
+	if _, err := s.start(context.Background()); !errors.Is(err, ErrTalkUnsupported) {
+		t.Fatalf("start on 2.0 = %v, want ErrTalkUnsupported", err)
+	}
+	if len(speaker.ops()) != 0 {
+		t.Error("a talk on protocol 2.0 sent command 8")
+	}
+}
+
+// The command-8 answer is read per protocol version, as the app's
+// onAudioTalk reads it: on 1.1 a first 1 is interim and the talk waits for
+// 3; from 1.2 on 1 and 4 both agree.
+func TestStartTalkReadsTheAnswerPerVersion(t *testing.T) {
+	shortReplyTimeout(t, 200*time.Millisecond)
+	const agreed, noReply = 0, 1 << 31 // want: 0 agreed, noReply, or the refused result
+	for _, tc := range []struct {
+		name    string
+		version []byte // nil: the monitor did not say
+		results []uint32
+		want    uint32 // agreed, noReply or the refused result
+		reply   uint32 // the agreeing answer's result
+	}{
+		{"no version, 1", nil, []uint32{1}, agreed, 1},
+		{"1.0, 1", []byte{0, 0, 1, 0}, []uint32{1}, agreed, 1},
+		{"1.0, 4", []byte{0, 0, 1, 0}, []uint32{4}, 4, 0},
+		{"1.1, 1 then 3", []byte{1, 0, 1, 0}, []uint32{1, 3}, agreed, 3},
+		{"1.1, 3", []byte{1, 0, 1, 0}, []uint32{3}, agreed, 3},
+		{"1.1, only 1", []byte{1, 0, 1, 0}, []uint32{1}, noReply, 0},
+		{"1.1, 1 then 2", []byte{1, 0, 1, 0}, []uint32{1, 2}, 2, 0},
+		{"1.2, 1", []byte{2, 0, 1, 0}, []uint32{1}, agreed, 1},
+		{"1.2, 4", []byte{2, 0, 1, 0}, []uint32{4}, agreed, 4},
+		{"1.2, 2", []byte{2, 0, 1, 0}, []uint32{2}, 2, 0},
+		{"1.2, 3", []byte{2, 0, 1, 0}, []uint32{3}, 3, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, speaker, _, opened := talkReadyState(t, audioInfoReply(0x81, 3, 1, 0), nil)
+			speaker.answers = func(m controlMessage) [][]byte {
+				if binary.LittleEndian.Uint32(m.payload[4:]) != speakerStart {
+					return nil
+				}
+				var out [][]byte
+				for _, r := range tc.results {
+					out = append(out, answer(m, m.requestID, r))
+				}
+				return out
+			}
+			if tc.version != nil {
+				sayVersion(t, s, tc.version)
+			}
+			talk, err := s.start(context.Background())
+			switch tc.want {
+			case agreed:
+				if err != nil {
+					t.Fatalf("start = %v, want a talk", err)
+				}
+				if got := binary.LittleEndian.Uint32(talk.Reply[4:]); got != tc.reply {
+					t.Errorf("the talk opened on answer %d, want %d", got, tc.reply)
+				}
+				if len(*opened) != 1 {
+					t.Errorf("opened conversations %v", *opened)
+				}
+				_ = talk.Close()
+			case noReply:
+				if !errors.Is(err, ErrTalkNoReply) {
+					t.Fatalf("start = %v, %v, want ErrTalkNoReply", talk, err)
+				}
+			default:
+				var refused *TalkRefusedError
+				if !errors.As(err, &refused) || refused.Result != tc.want {
+					t.Fatalf("start = %v, %v, want refused with result %d", talk, err, tc.want)
+				}
+			}
+			if tc.want != agreed && len(*opened) != 0 {
+				t.Errorf("a failed talk opened conversations %v", *opened)
+			}
+			if ops := speaker.ops(); len(ops) != 2 || ops[0] != speakerStart || ops[1] != speakerStop {
+				t.Errorf("command 8 operations %v, want start then stop", ops)
+			}
+		})
+	}
 }
 
 func shortReplyTimeout(t *testing.T, d time.Duration) {
