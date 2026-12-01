@@ -440,7 +440,7 @@ func writeCfg(t *testing.T, body string) BridgeConfig {
 func TestLoadConfigWithLANFields(t *testing.T) {
 	cfg := writeCfg(t, `{
 	  "signing_key": "sk", "sid": "S", "ecode": "E", "partner": "P",
-	  "app_key": "AK", "device_id": "D", "uid": "u1", "lan_streaming": false,
+	  "app_key": "AK", "device_id": "D", "uid": "u1", "lan_streaming": false, "lan_talk": true,
 	  "cameras": [{"camera_id": "abc123", "camera_name": "Monitor",
 	    "local_key": "lk", "p2p_password": "pw", "lan_ip": "192.0.2.7", "lan_protocol": "3.3"}]
 	}`)
@@ -449,6 +449,9 @@ func TestLoadConfigWithLANFields(t *testing.T) {
 	}
 	if lanStreamingEnabled(cfg) {
 		t.Error("lan_streaming false must disable LAN streaming")
+	}
+	if !cfg.LanTalk {
+		t.Error("lan_talk true not read")
 	}
 	got, ok := lanTargets(cfg.Cameras)["abc123"]
 	want := rtsp.LANTarget{LocalKey: "lk", Password: "pw", IP: "192.0.2.7", Protocol: "3.3"}
@@ -465,6 +468,9 @@ func TestLoadConfigWithoutLANFields(t *testing.T) {
 	}`)
 	if !lanStreamingEnabled(cfg) {
 		t.Error("an absent lan_streaming must mean enabled")
+	}
+	if cfg.LanTalk {
+		t.Error("an absent lan_talk must mean off")
 	}
 	if n := len(lanTargets(cfg.Cameras)); n != 0 {
 		t.Errorf("targets = %d, want 0", n)

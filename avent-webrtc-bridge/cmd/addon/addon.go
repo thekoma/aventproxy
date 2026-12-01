@@ -32,6 +32,9 @@ type BridgeConfig struct {
 	PackageName string `json:"package_name"`
 	APIHost     string `json:"api_host"`
 	Talkback    bool   `json:"talkback"`
+	// LanTalk lets a talk on demand use the stream's own LAN or imm session
+	// (rtsp.RTSPServer.LANTalk). Absent means off.
+	LanTalk bool `json:"lan_talk"`
 	// UID is the Tuya account id, needed for LAN sessions and cloud-free starts.
 	UID string `json:"uid"`
 	// LanStreaming is a pointer so an absent field means enabled.
@@ -440,11 +443,16 @@ func runAddon(cmd *cobra.Command, args []string) error {
 	}
 	server.UID = uid
 	server.LANTargets = targets
+	server.LANTalk = cfg.LanTalk
 	core.Logger.Info().Msgf("LAN streaming %t, %d cameras with LAN targets", server.LanStreaming, len(targets))
 	if cfg.Talkback && talkbackMode == rtsp.TalkbackOnDemand {
 		core.Logger.Info().Msg("Two-way audio on demand (experimental): camera sessions stay one-way, and a " +
 			"two-way session opens only while a client sends audio on the backchannel")
 		core.Logger.Info().Msgf("Cloud sessions: audio %s, speaker off %t", webrtcAudio, speakerOff)
+		if cfg.LanTalk {
+			core.Logger.Info().Msg("Talk over the stream's own session (experimental): a talk uses the stream's " +
+				"LAN or imm session when it has one, and a webrtc session of its own otherwise")
+		}
 	} else if cfg.Talkback {
 		core.Logger.Info().Msg("Two-way audio enabled: streams will ask the camera for talkback")
 		if webrtcAudio == rtsp.WebRTCAudioNone {
