@@ -55,6 +55,12 @@ type RTSPServer struct {
 	// opens a two-way session only while a client talks (see talker).
 	TalkbackMode string
 
+	// LANTalk lets a talk on demand use the stream's own LAN or imm session
+	// instead of a webrtc session of its own, when that session can carry it
+	// (see lanTalkSession). Off by default: experimental (pkg/lan/talk.go
+	// says what was tried on a monitor).
+	LANTalk bool
+
 	// SpeakerOff asks the monitor to keep its speaker closed on every cloud
 	// session without talkback; see WebRTCBridge.SpeakerOff. Off by default
 	// until a tester confirms it (issue #72): only the Dev card turns it on.
@@ -239,6 +245,7 @@ type CameraStream struct {
 	mediaTimer    *time.Timer                                // fails a cloud session that carries no media; see armMediaCheck
 	immFactory    func(*RTPForwarder) lanStreamer            // builds an imm source; nil means newIMMSource
 	talk          *talker                                    // the clients' backchannel audio with TalkbackOnDemand; nil otherwise
+	lanTalkFailed lanStreamer                                // the LAN or imm source a talk failed to start on; talks then use webrtc
 }
 
 // sessionTalkback says whether every camera session is asked for two-way audio.

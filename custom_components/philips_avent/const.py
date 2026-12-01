@@ -167,6 +167,13 @@ DEFAULT_BRIDGE_HOST = "localhost"
 # (issue #72), so listening must not imply talking.
 CONF_TALKBACK = "talkback"
 DEFAULT_TALKBACK = False
+# Two-way audio over the LAN: a talk on demand uses the stream's own LAN or imm
+# session, as the Philips app talks, instead of a webrtc session of its own.
+# Off by default (experimental). It only means something with talkback on, so
+# the bridge config gets `lan_talk: true` only when both are on, and nothing
+# otherwise, so a bridge config stays the same on upgrade.
+CONF_LAN_TALK = "lan_talk"
+DEFAULT_LAN_TALK = False
 CONF_LAN_STREAMING = "lan_streaming"
 DEFAULT_LAN_STREAMING = True
 

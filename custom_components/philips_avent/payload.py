@@ -94,6 +94,7 @@ def build_bridge_config(
     bridge_port: int,
     cameras: list,
     talkback: bool = False,
+    lan_talk: bool = False,
     uid: str = "",
     lan_streaming: bool = True,
     lan: dict[str, dict] | None = None,
@@ -105,6 +106,9 @@ def build_bridge_config(
     by any other host (issues #44, #58). `talkback` asks the camera for two-way
     audio, which the monitor answers by stopping a playing lullaby, so it
     defaults to off (issue #72).
+    `lan_talk` lets a talk on demand use the stream's own LAN or imm session;
+    it is written only with `talkback` on as well, the only case the bridge
+    reads it, so the file stays the same without it.
     `uid` and `lan_streaming` steer the LAN path; `lan` maps a camera id to its
     `local_key`, `p2p_password`, `lan_ip` and `lan_protocol`.
 
@@ -128,6 +132,7 @@ def build_bridge_config(
         "package_name": package_name,
         "api_host": api_host,
         "talkback": talkback,
+        **({"lan_talk": True} if talkback and lan_talk else {}),
         "uid": uid,
         "lan_streaming": lan_streaming,
         "bridge_port": bridge_port,
