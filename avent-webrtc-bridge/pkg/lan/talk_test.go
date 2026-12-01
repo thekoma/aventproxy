@@ -11,6 +11,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	kcp "github.com/xtaci/kcp-go/v5"
 )
 
 // spacedHex is unhex for hex written in groups.
@@ -587,9 +589,17 @@ type talkMonitor struct {
 	control   chan controlMessage
 	talkConv  chan uint32
 	frames    chan []byte
+	// audio makes the monitor send its microphone on the talk conversation
+	// from the start, as the real monitors do on channel 2, numbering the
+	// messages' timestamps 0, 1, 2 and so on.
+	audio bool
 }
 
 func startTalkMonitor(t *testing.T, mediaConv uint32) *talkMonitor {
+	return newTalkMonitor(t, mediaConv, false)
+}
+
+func newTalkMonitor(t *testing.T, mediaConv uint32, audio bool) *talkMonitor {
 	t.Helper()
 	sock, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
@@ -597,7 +607,7 @@ func startTalkMonitor(t *testing.T, mediaConv uint32) *talkMonitor {
 	}
 	t.Cleanup(func() { sock.Close() })
 	m := &talkMonitor{sock: sock, mediaConv: mediaConv, control: make(chan controlMessage, 32),
-		talkConv: make(chan uint32, 4), frames: make(chan []byte, 256)}
+		talkConv: make(chan uint32, 4), frames: make(chan []byte, 256), audio: audio}
 	go m.run()
 	return m
 }
@@ -630,6 +640,25 @@ func (m *talkMonitor) run() {
 			time.Sleep(50 * time.Millisecond)
 		}
 	}()
+	if m.audio {
+		talk, err := newKCP(router, talkConversation(m.mediaConv), client)
+		if err != nil {
+			return
+		}
+		defer talk.Close()
+		go m.read(talk)
+		go func() {
+			for i := 0; i < 400; i++ {
+				msg := message(longSubHeader(talkChunkBytes, uint64(i)), make([]byte, talkChunkBytes))
+				binary.LittleEndian.PutUint32(msg[:4], CmdMediaAudio)
+				sealed, _ := seal(testKey, msg)
+				if _, err := talk.Write(sealed); err != nil {
+					return
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+		}()
+	}
 	buf := make([]byte, 65535)
 	for {
 		_ = control.SetReadDeadline(time.Now().Add(5 * time.Second))
@@ -671,20 +700,23 @@ func (m *talkMonitor) collect(router *packetRouter, client *net.UDPAddr) {
 		if err != nil {
 			return
 		}
-		go func() {
-			defer s.Close()
-			buf := make([]byte, 65535)
-			for {
-				_ = s.SetReadDeadline(time.Now().Add(5 * time.Second))
-				n, err := s.Read(buf)
-				if err != nil {
-					return
-				}
-				if plain, err := open(testKey, buf[:n]); err == nil {
-					m.frames <- plain
-				}
-			}
-		}()
+		go m.read(s)
+	}
+}
+
+// read hands every message the client sends on s to frames.
+func (m *talkMonitor) read(s *kcp.UDPSession) {
+	defer s.Close()
+	buf := make([]byte, 65535)
+	for {
+		_ = s.SetReadDeadline(time.Now().Add(5 * time.Second))
+		n, err := s.Read(buf)
+		if err != nil {
+			return
+		}
+		if plain, err := open(testKey, buf[:n]); err == nil {
+			m.frames <- plain
+		}
 	}
 }
 
@@ -766,5 +798,83 @@ func TestTalkOverTheSession(t *testing.T) {
 	}
 	if ops[0] != speakerStart || ops[1] != speakerStop {
 		t.Errorf("command 8 operations %v", ops)
+	}
+}
+
+// The monitor sends its microphone on the conversation the talk uses
+// (channel 2; the SCD951 did, 01-12-2026), so the talk writes to the
+// stream's own audio conversation. The stream's audio keeps coming, each
+// message once and in order, during the talk and after its Close, and the
+// talk frames reach the monitor on that conversation.
+func TestTalkSharesTheMonitorsAudioConversation(t *testing.T) {
+	loopbackMonitors(t)
+	cloud := newFakeCloud()
+	monitor := newTalkMonitor(t, 0x00030001, true)
+	var mu sync.Mutex
+	var stamps []uint64
+	audio := func() int {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(stamps)
+	}
+	closed := make(chan error, 1)
+	c := NewClient(ClientConfig{
+		DeviceID: "dev", LocalKey: "fake-local-key-0", Password: "fake-p2p-pass", UID: "uid",
+		Signaller: cloud, MotoID: "moto-1", HandshakeTimeout: 5 * time.Second,
+		OnAudio: func(f *AudioFrame) {
+			mu.Lock()
+			stamps = append(stamps, f.Timestamp)
+			mu.Unlock()
+		},
+		OnClosed: func(err error) { closed <- err },
+	})
+	defer c.Close()
+	go func() {
+		if _, ok := cloud.await(2 * time.Second).(SignalFrame); ok {
+			cloud.say(TypeAnswer, answerSDP(true), "")
+			cloud.say(TypeCandidate, "", candidateLine(monitor.addr()))
+		}
+	}()
+	if err := c.Start(context.Background()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	eventually(t, "the talk to be ready", func() bool { return c.TalkReady() == nil })
+	eventually(t, "the monitor's audio", func() bool { return audio() >= 5 })
+
+	talk, err := c.StartTalk(context.Background())
+	if err != nil {
+		t.Fatalf("StartTalk: %v", err)
+	}
+	if talk.Conv != 0x00030002 {
+		t.Fatalf("talk conversation %#x, want the monitor's audio conversation 0x30002", talk.Conv)
+	}
+	const frames = 20
+	talk.Write(make([]byte, frames*talkChunkBytes))
+	for i := 0; i < frames; i++ {
+		select {
+		case f := <-monitor.frames:
+			if binary.LittleEndian.Uint32(f[:4]) != mediaMagic || binary.LittleEndian.Uint32(f[4:]) != talk.RequestID {
+				t.Fatalf("frame %d header % x", i, f[:talkFrameHeaderLen])
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatalf("talk frame %d did not arrive", i)
+		}
+	}
+	if err := talk.Close(); err != nil {
+		t.Fatal(err)
+	}
+	after := audio()
+	eventually(t, "the monitor's audio after the talk", func() bool { return audio() >= after+20 })
+	select {
+	case err := <-closed:
+		t.Fatalf("the stream ended: %v", err)
+	default:
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	for i, ts := range stamps {
+		if ts != stamps[0]+uint64(i) {
+			t.Fatalf("audio message %d has timestamp %d after %d: lost, repeated or out of order", i, ts, stamps[i-1])
+		}
 	}
 }

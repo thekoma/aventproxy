@@ -57,8 +57,8 @@ type RTSPServer struct {
 
 	// LANTalk lets a talk on demand use the stream's own LAN or imm session
 	// instead of a webrtc session of its own, when that session can carry it
-	// (see lanTalkSession). Off by default: experimental, untested on a
-	// monitor.
+	// (see lanTalkSession). Off by default: experimental (pkg/lan/talk.go
+	// says what was tried on a monitor).
 	LANTalk bool
 
 	// SpeakerOff asks the monitor to keep its speaker closed on every cloud

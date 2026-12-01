@@ -18,7 +18,9 @@ import (
 // speaker on the control conversation, and the audio goes out in frames of
 // its own on P2P channel 2. The format follows the monitor's answer to
 // QueryAudioInfo (command 2), which the startup sequence already asks for.
-// None of it has been tried on a monitor yet.
+// Tried on 01-12-2026 on an SCD923 (Tuya LAN 3.3, talk protocol 1.1) and an
+// SCD951 (3.4, talk protocol 1.2): both answered 16 kHz PCM, took the talk
+// on conversation 2 and played it.
 
 // Control commands this file sends or reads.
 const (
@@ -88,10 +90,24 @@ func (e *TalkRefusedError) Error() string {
 // talkConversation is the KCP conversation the talk frames go on.
 //
 // The app's P2P layer gives every channel a conversation of its own: the
-// channel number, or (handle<<16)|channel. Which form these monitors use is
-// not measured: control runs on conversation 0, and the media conversation
-// varies per session. Keeping the media conversation's upper half and putting
-// the talk channel in the lower half fits both. The live test settles it.
+// channel number, or (handle<<16)|channel. Keeping the media conversation's
+// upper half and putting the talk channel in the lower half fits both. On
+// the SCD923 and the SCD951 (01-12-2026) the upper half was 0: video on 1,
+// the talk on 2.
+//
+// Channel 2 is the monitor's own audio as well: the app reads video from
+// channel 1 and the microphone from channel 2 (ThingAvStreamReader's
+// ReadFromNet), and sends its talk on channel 2 too. So a talk usually
+// writes to a conversation the client already reads, which is harmless: a
+// KCP conversation carries each direction with its own sequence numbers, so
+// the reader only ever gets what the monitor sent, and a talk frame would
+// not be taken for video or audio anyway (it starts with the command magic,
+// not a media command). Measured on
+// the SCD951: 500 talk frames out, all acknowledged, while the 481 segments
+// the monitor sent on that conversation were exactly the 481 audio messages
+// the stream delivered. For the same reason a talk never closes its
+// conversation, which would end the stream's audio
+// (TestTalkSharesTheMonitorsAudioConversation).
 func talkConversation(mediaConv uint32) uint32 {
 	return mediaConv&^0xffff | talkChannel
 }
