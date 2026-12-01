@@ -19,10 +19,12 @@ EntityGroup = tuple[Callable[[dict], bool], Callable[[], list]]
 def build_device_info(coordinator, cam_id: str) -> dict:
     """Device registry info shared by every platform.
 
-    The model falls back to a family-generic name because the Tuya productId
-    is shared across SCD9xx variants and cannot identify the exact model
-    (issue #42). The raw productId is still surfaced as ``model_id`` so it
-    shows up in the device page and in diagnostics.
+    The Tuya productId is shared across SCD9xx variants and cannot identify
+    the exact model (issue #42), so the model names the models the Philips
+    app's string resources list for that productId (inferred from the
+    resource names), or a generic name for one it does not map. The raw
+    productId is still surfaced as ``model_id`` so it shows up in the device
+    page and in diagnostics.
     """
     product_id = (coordinator.device_info or {}).get("productId") or ""
     info = {
