@@ -249,6 +249,34 @@ func TestClientClosingBetweenRequestsIsNotAnError(t *testing.T) {
 	}
 }
 
+// The forwarder closes the RTSP connection of a client it found dead, which
+// ends the protocol loop mid-peek with net.ErrClosed. The bridge did that on
+// purpose, so it is not an error either.
+func TestServerClosingADeadClientIsNotAnError(t *testing.T) {
+	server, stream := newTestCameraStream(t)
+	stream.active.Store(true)
+	serverEnd, _ := tcpPair(t)
+	client := &RTSPClient{conn: serverEnd, reader: bufio.NewReader(serverEnd), session: "s1", stream: stream}
+	before := len(testLog.lines("Error peeking connection"))
+
+	done := make(chan struct{})
+	go func() {
+		server.handleRTSPProtocol(client)
+		close(done)
+	}()
+	time.Sleep(50 * time.Millisecond) // let the loop reach its peek
+	serverEnd.Close()                 // as forwarder.go does with client.control
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("the protocol loop did not end when the bridge closed the connection")
+	}
+	if after := testLog.lines("Error peeking connection"); len(after) != before {
+		t.Fatalf("a close by the bridge was logged as an error: %q", after[before:])
+	}
+}
+
 // tcpPair returns both ends of a loopback TCP connection. Unlike net.Pipe, a
 // TCP end still takes a read deadline after its peer has closed, as the
 // server's connections do.

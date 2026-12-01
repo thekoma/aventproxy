@@ -129,8 +129,12 @@ func (s *RTSPServer) handleRTSPProtocol(client *RTSPClient) {
 		if err != nil {
 			// EOF here falls between two requests: the client closed its
 			// connection, as a health check does after its OPTIONS (#129).
+			// net.ErrClosed means the bridge closed it: a client the forwarder
+			// found dead, or a shutdown. Each has already logged why.
 			if errors.Is(err, io.EOF) {
 				core.Logger.Debug().Msgf("RTSP client closed the connection, session=%s", client.session)
+			} else if errors.Is(err, net.ErrClosed) {
+				core.Logger.Debug().Msgf("RTSP connection closed by the bridge, session=%s", client.session)
 			} else if client.stream.active.Load() && !errors.Is(err, syscall.ECONNRESET) {
 				core.Logger.Error().Err(err).Msg("Error peeking connection")
 			}
