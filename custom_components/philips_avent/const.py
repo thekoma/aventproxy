@@ -35,10 +35,21 @@ TUYA_MQTT_PORT = 8883
 
 # Device model naming (issue #42). The Tuya productId does not distinguish
 # models within the SCD9xx family — the same id ("selj2idknqhjnids") has been
-# reported by both SCD951 and SCD953/26 units — so the displayed model stays
-# generic. Add an entry here only when a productId is confirmed to belong to
-# exactly one model.
-PRODUCT_ID_TO_MODEL: dict[str, str] = {}
+# reported by both SCD951 and SCD953/26 units — so an entry names the models
+# the Philips app (1.9.1) lists for that productId in its string resources
+# (named in the comments). The pairing is inferred from the resource names
+# (bm_ecoOwl_pid next to bm_ecoOwl_deviceName); no code in the app maps one to
+# the other. kzm54lhabeeucq5a is left out: the app groups it with the
+# SCD951's id (bm_no1_pid "kzm54lhabeeucq5a,selj2idknqhjnids"), and its
+# model screen lists SCD951/SCD953 and SCD921/SCD923 on one card. Its
+# SCD921/SCD923 (thing_nightowl_pid, thing_nightOwl_deviceOne) would be wrong
+# for the original SCD973 that reports it too (LULLABY_BLOCKS below), so it
+# keeps the generic name.
+PRODUCT_ID_TO_MODEL: dict[str, str] = {
+    "selj2idknqhjnids": "Avent SCD951/SCD953",  # bm_ecoOwl_pid, bm_ecoOwl_deviceName
+    "7d9t0rygsm7ztnww": "Avent SCD971/SCD973/SCD974",  # bm_no2_pid, bmp_nightowl_two_type; mty_nightowl2_pid
+    "3l0hsxadkjdhijpi": "Avent SCD641/SCD643",  # mty_projectowl_pid, mty_projectowl_deviceName
+}
 DEFAULT_MODEL = "Avent Baby Monitor"
 
 # DPS codes
