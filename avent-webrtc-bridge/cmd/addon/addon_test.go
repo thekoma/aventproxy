@@ -1,15 +1,20 @@
 package addon
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
+	"github.com/rs/zerolog"
+
+	"avent-webrtc-bridge/pkg/core"
 	"avent-webrtc-bridge/pkg/rtsp"
 	"avent-webrtc-bridge/pkg/storage"
 	"avent-webrtc-bridge/pkg/tuya"
@@ -457,6 +462,23 @@ func TestLoadConfigWithLANFields(t *testing.T) {
 	}
 }
 
+func TestCameraLANHostsAlsoWithoutCredentials(t *testing.T) {
+	cfg := writeCfg(t, `{
+	  "signing_key": "sk", "sid": "S", "ecode": "E", "partner": "P",
+	  "app_key": "AK", "device_id": "D", "cloud_fallback": "webrtc_lan",
+	  "cameras": [
+	    {"camera_id": "a", "camera_name": "A", "lan_ip": "192.0.2.7"},
+	    {"camera_id": "b", "camera_name": "B"}]
+	}`)
+	if cfg.CloudFallback != "webrtc_lan" {
+		t.Errorf("cloud_fallback read as %q", cfg.CloudFallback)
+	}
+	hosts := cameraLANHosts(cfg.Cameras)
+	if !reflect.DeepEqual(hosts, map[string]string{"a": "192.0.2.7"}) {
+		t.Errorf("hosts = %v", hosts)
+	}
+}
+
 func TestLoadConfigWithoutLANFields(t *testing.T) {
 	cfg := writeCfg(t, `{
 	  "signing_key": "sk", "sid": "S", "ecode": "E", "partner": "P",
@@ -624,5 +646,92 @@ func TestCloudTransportFlag(t *testing.T) {
 		if err != nil || got != tc.want {
 			t.Errorf("%v: got %q, %v; want %q", tc.args, got, err, tc.want)
 		}
+	}
+}
+
+func TestConfigureServerSetsTheCloudFallback(t *testing.T) {
+	cfg := writeCfg(t, `{
+	  "signing_key": "sk", "sid": "S", "ecode": "E", "partner": "P",
+	  "app_key": "AK", "device_id": "D", "cloud_fallback": "webrtc_lan",
+	  "cameras": [{"camera_id": "a", "camera_name": "A", "lan_ip": "192.0.2.7"}]
+	}`)
+	server := rtsp.NewRTSPServer(0, nil)
+	configureServer(server, cfg)
+	if server.CloudFallback != rtsp.CloudFallbackWebRTCLAN || server.CameraLANHosts["a"] != "192.0.2.7" {
+		t.Fatalf("cloud fallback %q, hosts %v", server.CloudFallback, server.CameraLANHosts)
+	}
+	for _, field := range []string{``, `"cloud_fallback": "webrtc",`} {
+		off := rtsp.NewRTSPServer(0, nil)
+		configureServer(off, writeCfg(t, `{"signing_key": "sk", "sid": "S", "ecode": "E", "partner": "P", `+field+`
+		  "app_key": "AK", "device_id": "D", "cameras": [{"camera_id": "a", "camera_name": "A"}]}`))
+		if off.CloudFallback != rtsp.CloudFallbackWebRTC {
+			t.Fatalf("%q: cloud fallback %q, want webrtc", field, off.CloudFallback)
+		}
+	}
+}
+
+// An unknown cloud_fallback (a newer integration's value, or a typo) gets one
+// warning that names it and acts as webrtc_lan, the strictest value this bridge
+// knows: never as the default webrtc.
+func TestConfigureServerWarnsOfAnUnknownCloudFallback(t *testing.T) {
+	saved := core.Logger
+	t.Cleanup(func() { core.Logger = saved })
+	var buf bytes.Buffer
+	core.Logger = zerolog.New(&buf)
+
+	server := rtsp.NewRTSPServer(0, nil)
+	configureServer(server, writeCfg(t, `{"signing_key": "sk", "sid": "S", "ecode": "E", "partner": "P",
+	  "app_key": "AK", "device_id": "D", "cloud_fallback": "lan_please",
+	  "cameras": [{"camera_id": "a", "camera_name": "A", "lan_ip": "192.168.1.20"}]}`))
+	out := buf.String()
+	if server.CloudFallback != rtsp.CloudFallbackWebRTCLAN || server.CameraLANHosts["a"] != "192.168.1.20" {
+		t.Errorf("cloud fallback %q, hosts %v, want webrtc_lan", server.CloudFallback, server.CameraLANHosts)
+	}
+	if !strings.Contains(out, `cloud fallback \"lan_please\": want webrtc or webrtc_lan; using webrtc_lan, which keeps WebRTC on the LAN`) ||
+		strings.Count(out, `"level":"warn"`) != 1 {
+		t.Errorf("want one warning naming the value, got %q", out)
+	}
+}
+
+// With cloud_fallback webrtc_lan, a lan_ip the rewrite cannot use is named in one
+// warning per camera at start, without the address.
+func TestConfigureServerWarnsOfAnUnusableLANIP(t *testing.T) {
+	body := `{"signing_key": "sk", "sid": "S", "ecode": "E", "partner": "P", "app_key": "AK", "device_id": "D",
+	  %s "cameras": [
+	    {"camera_id": "a", "camera_name": "Public", "lan_ip": "203.0.113.9"},
+	    {"camera_id": "b", "camera_name": "Zoned", "lan_ip": "fe80::1%%eth0"},
+	    {"camera_id": "c", "camera_name": "Name", "lan_ip": "camera.local"},
+	    {"camera_id": "d", "camera_name": "Good", "lan_ip": "192.168.1.20"},
+	    {"camera_id": "e", "camera_name": "None"}]}`
+	on, off := writeCfg(t, fmt.Sprintf(body, `"cloud_fallback": "webrtc_lan",`)), writeCfg(t, fmt.Sprintf(body, ""))
+	saved := core.Logger
+	t.Cleanup(func() { core.Logger = saved })
+	var buf bytes.Buffer
+	core.Logger = zerolog.New(&buf)
+
+	configureServer(rtsp.NewRTSPServer(0, nil), on)
+	out := buf.String()
+	for _, want := range []string{
+		"LAN-only WebRTC for Public: its lan_ip is not a LAN address",
+		"LAN-only WebRTC for Zoned: its lan_ip is an IPv6 address with a zone",
+		"LAN-only WebRTC for Name: its lan_ip is not an IP address",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no warning %q in %q", want, out)
+		}
+	}
+	if strings.Count(out, `"level":"warn"`) != 3 || strings.Count(out, "\n") != 3 {
+		t.Errorf("want three warnings, got %q", out)
+	}
+	for _, addr := range []string{"203.0.113.9", "fe80", "camera.local", "192.168.1.20"} {
+		if strings.Contains(out, addr) {
+			t.Errorf("the log carries %q: %q", addr, out)
+		}
+	}
+
+	buf.Reset()
+	configureServer(rtsp.NewRTSPServer(0, nil), off)
+	if buf.Len() != 0 {
+		t.Errorf("warned without cloud_fallback webrtc_lan: %q", buf.String())
 	}
 }

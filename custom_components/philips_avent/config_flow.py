@@ -10,13 +10,20 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_COUNTRY, CONF_EMAIL, CONF_PASSWORD
 from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.selector import CountrySelector, CountrySelectorConfig
+from homeassistant.helpers.selector import (
+    CountrySelector,
+    CountrySelectorConfig,
+    SelectSelector,
+    SelectSelectorConfig,
+)
 
 from .api import PhilipsAventAPI, TuyaAPIError, classify_login_error
 from .const import (
+    CLOUD_FALLBACK_OPTIONS,
     CONF_API_HOST,
     CONF_BRIDGE_HOST,
     CONF_BRIDGE_PORT,
+    CONF_CLOUD_FALLBACK,
     CONF_COUNTRY_CODE,
     CONF_DEVICE_ID,
     CONF_ECODE,
@@ -27,6 +34,7 @@ from .const import (
     CONF_UID,
     DEFAULT_BRIDGE_HOST,
     DEFAULT_BRIDGE_PORT,
+    DEFAULT_CLOUD_FALLBACK,
     DEFAULT_LAN_STREAMING,
     DEFAULT_TALKBACK,
     DOMAIN,
@@ -420,6 +428,9 @@ class PhilipsAventOptionsFlowHandler(config_entries.OptionsFlow):
         current_lan_streaming = self.config_entry.options.get(
             CONF_LAN_STREAMING, DEFAULT_LAN_STREAMING
         )
+        current_cloud_fallback = self.config_entry.options.get(
+            CONF_CLOUD_FALLBACK, DEFAULT_CLOUD_FALLBACK
+        )
 
         return self.async_show_form(
             step_id="init",
@@ -431,6 +442,9 @@ class PhilipsAventOptionsFlowHandler(config_entries.OptionsFlow):
                     ),
                     vol.Optional(CONF_TALKBACK, default=current_talkback): bool,
                     vol.Optional(CONF_LAN_STREAMING, default=current_lan_streaming): bool,
+                    vol.Optional(CONF_CLOUD_FALLBACK, default=current_cloud_fallback): SelectSelector(
+                        SelectSelectorConfig(options=CLOUD_FALLBACK_OPTIONS, translation_key=CONF_CLOUD_FALLBACK)
+                    ),
                 }
             ),
         )
