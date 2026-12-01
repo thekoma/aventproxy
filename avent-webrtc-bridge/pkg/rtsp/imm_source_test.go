@@ -258,6 +258,20 @@ func TestIMMSourceStartsOnFirstFrame(t *testing.T) {
 	}
 }
 
+// The imm path serves the HD stream too, so it asks for 1080p as the LAN path does.
+func TestIMMSourceAsksForHD(t *testing.T) {
+	src, fake := newTestIMMSource(t, func(cfg lan.ClientConfig) error {
+		go cfg.OnVideo(testIDR)
+		return nil
+	})
+	if err := src.Start(context.Background()); err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if fake.cfg.Clarity != lan.ClarityHD {
+		t.Fatalf("clarity %d, want ClarityHD", fake.cfg.Clarity)
+	}
+}
+
 // A session that logged in and then failed to deliver says how far it got.
 func TestIMMSourceNamesTheStall(t *testing.T) {
 	cases := map[string]struct {

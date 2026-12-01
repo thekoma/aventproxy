@@ -346,7 +346,7 @@ func TestLANSourcePassesTheProtocol(t *testing.T) {
 	}
 }
 
-// The LAN path asks for 1080p, the imm path for what the app asks.
+// The LAN path asks for 1080p.
 func TestLANSourceAsksForHD(t *testing.T) {
 	fake := &fakeLANClient{start: func(*fakeLANClient) error { return errors.New("stop here") }}
 	src, _ := newTestLANSource(t, fake)
