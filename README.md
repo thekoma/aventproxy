@@ -50,6 +50,22 @@ LAN streaming has only been tested on an SCD973/26.
 
 Got a model that isn't listed, or one that misbehaves? A [diagnostics dump](docs/reporting-issues.md) is the fastest way to get it mapped.
 
+### Status light, pairing and reset
+
+The Philips app (Baby Monitor+ 1.9.1) explains the baby unit's light and buttons in its help texts. They are repeated here because a LAN stream needs a monitor that has reached the internet since it booted (see [Local streaming](#local-streaming)), and the light shows whether it is connected now. These are the app's texts, not checked against a monitor here, and they may not fit every model; the SCD860 has its own instructions in the app.
+
+| Light | Meaning |
+|-------|---------|
+| Solid white | Connected to the internet |
+| Blinking white | Trying to connect to the internet |
+| Solid green | Not connected to the internet, or privacy mode on |
+| Solid blue | Privacy mode on |
+| Solid orange | Powering up |
+| Blinking orange | Firmware update in progress |
+
+- **Pairing:** press and hold the NIGHTLIGHT and LULLABY buttons together for 3 seconds, until the nightlight pulses soft orange, then continue in the app.
+- **Reset:** press and hold the ON/OFF button for 10 seconds and release when the light blinks green and orange. It stays orange for about 10 seconds while resetting; when it turns green, the unit is ready to be paired again. After pairing again, the integration picks up the new local key by itself (see [Local control and alerts](#local-control-and-alerts)).
+
 ## Installation
 
 ### Integration (HACS)
