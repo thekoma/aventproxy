@@ -45,6 +45,36 @@ LISTENER_WARNINGS = 3
 LISTENER_STEADY = 600
 
 
+@contextlib.contextmanager
+def _sent_once(device: tinytuya.Device):
+    """Let one request on the open session go out once, without tinytuya's re-sends.
+
+    tinytuya's _send_receive answers a socket timeout by closing the socket,
+    opening a new one and sending again, up to socketRetryLimit (5) times, and
+    each opening makes up to that many connect attempts 5 s apart. A keep-alive
+    the monitor left unanswered took 30.6 s to fail on an SCD923 (3.3), and one
+    to a monitor gone from the network 50.1 s (SCD923 and SCD951, tinytuya
+    1.20.0, 01-12-2026), and 5.0 s with this. At a limit of 0 it fails at
+    the first socket timeout (902) and the listener reconnects through its own
+    path. The same limit bounds the reads within the call, so it also
+    returns at the first frame, the empty ack included, where it used to read on
+    until the timeout; a frame that fails to parse in that window ends the
+    socket (904) and the next receive() reopens it.
+
+    The socket timeout, retry flag and limit of everything else stay tinytuya's
+    defaults. With no socket open tinytuya would make no connect attempt at a
+    limit of 0, so then the request keeps the limit and reopens as before.
+    """
+    if device.socket is None:
+        yield
+        return
+    limit, device.socketRetryLimit = device.socketRetryLimit, 0
+    try:
+        yield
+    finally:
+        device.socketRetryLimit = limit
+
+
 class TuyaLANClient:
     """Persistent LAN connection to a Tuya device for real-time DPS push."""
 
@@ -350,12 +380,14 @@ class TuyaLANClient:
         (issue #62). Unlike status() and updatedps(), which this firmware either
         ignores or crashes on, a heartbeat is the plain keep-alive command.
 
-        The response is consumed here (`nowait=False`) so a stray ack cannot turn
-        up in the next receive() and look like a device error. A heartbeat the
-        camera did not answer is a failure (`heartbeat_outcome`).
+        The call waits for the first frame (`nowait=False`), normally the ack,
+        which is then consumed here. When a push arrives first, the heartbeat
+        returns that push and the ack is left to the next receive(), which reads
+        past it. A heartbeat the camera did not answer is a failure
+        (`heartbeat_outcome`), found at the first socket timeout (`_sent_once`).
         """
         try:
-            with self._write_lock:
+            with self._write_lock, _sent_once(self._device):
                 result = self._device.heartbeat(nowait=False)
         except Exception as ex:  # noqa: BLE001 - any failure here means the socket is unusable
             _LOGGER.debug("LAN heartbeat failed (%s)", ex)
