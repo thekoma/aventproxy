@@ -84,7 +84,7 @@ func (cs *CameraStream) lanEligible() (bool, string) {
 		return false, "protocol unknown"
 	case err != nil:
 		return false, "protocol " + target.Protocol
-	case s.lanCoolingDown(id):
+	case !s.noCloud() && s.lanCoolingDown(id): // with no cloud to wait on, the LAN is the only way
 		return false, "cooling down"
 	}
 	return true, ""
@@ -189,15 +189,20 @@ func (cs *CameraStream) runUnlocked(attempt func(context.Context) error) (stoppe
 
 // lanDied hands a LAN stream that died to the cloud: the camera cools down and
 // the clients are closed, so they reconnect onto a cloud stream. A source the
-// stream has already let go of is ignored.
+// stream has already let go of is ignored. With the cloud fallback none there
+// is no cloud and no cool-down; the clients are just closed (see startLANOnly).
 func (cs *CameraStream) lanDied(source lanStreamer, err error) {
 	cs.mutex.Lock()
 	if cs.lan != source {
 		cs.mutex.Unlock()
 		return
 	}
-	period := cs.server.startLANCooldown(cs.camera.DeviceID)
-	core.Logger.Warn().Msgf("Stream with LAN signalling for %s died: %v; using cloud signalling for %v", cs.camera.DeviceName, err, period)
+	if cs.server.noCloud() {
+		core.Logger.Warn().Msgf("Stream with LAN signalling for %s died: %v; the cloud fallback is none, so its clients are closed", cs.camera.DeviceName, err)
+	} else {
+		period := cs.server.startLANCooldown(cs.camera.DeviceID)
+		core.Logger.Warn().Msgf("Stream with LAN signalling for %s died: %v; using cloud signalling for %v", cs.camera.DeviceName, err, period)
+	}
 	clients := cs.teardownLocked()
 	cs.mutex.Unlock()
 	closeClients(clients)

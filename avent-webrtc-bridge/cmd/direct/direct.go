@@ -15,6 +15,7 @@ import (
 	"avent-webrtc-bridge/pkg/storage"
 	"avent-webrtc-bridge/pkg/tuya"
 	"avent-webrtc-bridge/pkg/utils"
+	"avent-webrtc-bridge/pkg/webrtc"
 )
 
 var storageManager *storage.StorageManager
@@ -53,6 +54,8 @@ Example:
 	cmd.Flags().String("camera-id", "", "Camera device ID")
 	cmd.Flags().String("camera-name", "", "Camera display name (used in RTSP path)")
 	cmd.Flags().Int("port", 8554, "RTSP server port")
+	cmd.Flags().String("cloud-fallback", rtsp.CloudFallbackWebRTC, "How the WebRTC session connects: webrtc (with the STUN and TURN servers Tuya hands out), or webrtc_lan to keep its media on the local network (no STUN/TURN servers, only the camera's LAN host candidates)")
+	cmd.Flags().String("lan-ip", "", "The camera's LAN address: with --cloud-fallback webrtc_lan, a candidate on a public address or an mDNS name is kept on it")
 	cmd.Flags().Bool("talkback", false, "Ask the camera for two-way audio. Off by default: it makes the camera stop and restart a playing lullaby (issue #72)")
 
 	cmd.MarkFlagRequired("signing-key")
@@ -79,7 +82,9 @@ func runDirect(cmd *cobra.Command, args []string) error {
 	cameraID, _ := cmd.Flags().GetString("camera-id")
 	cameraName, _ := cmd.Flags().GetString("camera-name")
 	port, _ := cmd.Flags().GetInt("port")
-	talkback, _ := cmd.Flags().GetBool("talkback")
+	if _, err := cloudFallbackFlag(cmd); err != nil {
+		return err
+	}
 
 	rtspPath := storage.SanitizeRTSPPath(cameraName, cameraID)
 
@@ -142,7 +147,7 @@ func runDirect(cmd *cobra.Command, args []string) error {
 
 	server := rtsp.NewRTSPServer(port, storageManager)
 	server.MobileClient = client
-	server.Talkback = talkback
+	configureServer(server, cmd, cameraID)
 
 	if err := server.Start(); err != nil {
 		return fmt.Errorf("failed to start RTSP server: %v", err)
@@ -159,4 +164,30 @@ func runDirect(cmd *cobra.Command, args []string) error {
 	core.Logger.Info().Msg("Shutting down...")
 	server.Stop()
 	return nil
+}
+
+// cloudFallbackFlag reads and checks --cloud-fallback.
+func cloudFallbackFlag(cmd *cobra.Command) (string, error) {
+	v, err := cmd.Flags().GetString("cloud-fallback")
+	if err != nil {
+		return "", err
+	}
+	v, err = rtsp.ParseCloudFallback(v)
+	if err == nil && v == rtsp.CloudFallbackNone {
+		return "", fmt.Errorf("--cloud-fallback none: the direct bridge streams over the cloud only, so it would have nothing to stream")
+	}
+	return v, err
+}
+
+// configureServer copies the flags that need no cloud client onto the server.
+// runDirect has checked --cloud-fallback before.
+func configureServer(server *rtsp.RTSPServer, cmd *cobra.Command, cameraID string) {
+	server.Talkback, _ = cmd.Flags().GetBool("talkback")
+	server.CloudFallback, _ = cloudFallbackFlag(cmd)
+	if ip, _ := cmd.Flags().GetString("lan-ip"); ip != "" {
+		server.CameraLANHosts = map[string]string{cameraID: ip}
+		if problem := webrtc.LANIPProblem(ip); server.CloudFallback == rtsp.CloudFallbackWebRTCLAN && problem != "" {
+			core.Logger.Warn().Msgf("LAN-only WebRTC: --lan-ip is %s, so no candidate is rewritten onto it", problem)
+		}
+	}
 }

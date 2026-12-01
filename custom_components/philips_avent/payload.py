@@ -97,6 +97,7 @@ def build_bridge_config(
     uid: str = "",
     lan_streaming: bool = True,
     lan: dict[str, dict] | None = None,
+    cloud_fallback: str = "webrtc",
 ) -> dict:
     """Build the bridge JSON the add-on reads.
 
@@ -107,6 +108,12 @@ def build_bridge_config(
     defaults to off (issue #72).
     `uid` and `lan_streaming` steer the LAN path; `lan` maps a camera id to its
     `local_key`, `p2p_password`, `lan_ip` and `lan_protocol`.
+    `cloud_fallback` is what a stream uses when it does not take the LAN path:
+    "webrtc" (the default), "webrtc_lan", which keeps the WebRTC media on the
+    local network (no STUN/TURN, LAN host candidates only), or "none", the LAN
+    only (the caller passes talkback off with it: const.talkback_enabled). It
+    is written only when it is not the default, so the file, and with it the
+    bridge, stays the same on upgrade.
 
     With LAN streaming off the bridge never uses the local key or the P2P
     password, so they stay out of a file that every backup copies. The address
@@ -118,7 +125,7 @@ def build_bridge_config(
             camera_id: {**values, "local_key": "", "p2p_password": ""}
             for camera_id, values in (lan or {}).items()
         }
-    return {
+    config = {
         "signing_key": signing_key,
         "sid": sid,
         "ecode": ecode,
@@ -133,6 +140,9 @@ def build_bridge_config(
         "bridge_port": bridge_port,
         "cameras": build_cameras_payload(cameras, lan),
     }
+    if cloud_fallback != "webrtc":  # const.CLOUD_FALLBACK_WEBRTC; this module imports nothing from const
+        config["cloud_fallback"] = cloud_fallback
+    return config
 
 
 def build_cameras_payload(cameras: list, lan: dict[str, dict] | None = None) -> list:

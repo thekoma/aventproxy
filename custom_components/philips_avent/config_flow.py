@@ -10,13 +10,20 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_COUNTRY, CONF_EMAIL, CONF_PASSWORD
 from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.selector import CountrySelector, CountrySelectorConfig
+from homeassistant.helpers.selector import (
+    CountrySelector,
+    CountrySelectorConfig,
+    SelectSelector,
+    SelectSelectorConfig,
+)
 
 from .api import PhilipsAventAPI, TuyaAPIError, classify_login_error
 from .const import (
+    CLOUD_FALLBACK_OPTIONS,
     CONF_API_HOST,
     CONF_BRIDGE_HOST,
     CONF_BRIDGE_PORT,
+    CONF_CLOUD_FALLBACK,
     CONF_COUNTRY_CODE,
     CONF_DEVICE_ID,
     CONF_ECODE,
@@ -27,9 +34,11 @@ from .const import (
     CONF_UID,
     DEFAULT_BRIDGE_HOST,
     DEFAULT_BRIDGE_PORT,
+    DEFAULT_CLOUD_FALLBACK,
     DEFAULT_LAN_STREAMING,
     DEFAULT_TALKBACK,
     DOMAIN,
+    options_error,
 )
 from .payload import strip_stored_password
 from .region import (
@@ -405,8 +414,11 @@ class PhilipsAventOptionsFlowHandler(config_entries.OptionsFlow):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
         """Manage the options."""
+        errors = {}
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            if not (error := options_error(user_input)):
+                return self.async_create_entry(title="", data=user_input)
+            errors["base"] = error
 
         current_port = self.config_entry.options.get(
             CONF_BRIDGE_PORT, DEFAULT_BRIDGE_PORT
@@ -420,10 +432,14 @@ class PhilipsAventOptionsFlowHandler(config_entries.OptionsFlow):
         current_lan_streaming = self.config_entry.options.get(
             CONF_LAN_STREAMING, DEFAULT_LAN_STREAMING
         )
+        current_cloud_fallback = self.config_entry.options.get(
+            CONF_CLOUD_FALLBACK, DEFAULT_CLOUD_FALLBACK
+        )
 
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema(
+            # A refused form comes back with what the user entered, not the saved options.
+            data_schema=self.add_suggested_values_to_schema(vol.Schema(
                 {
                     vol.Optional(CONF_BRIDGE_HOST, default=current_host): str,
                     vol.Optional(CONF_BRIDGE_PORT, default=current_port): vol.All(
@@ -431,6 +447,10 @@ class PhilipsAventOptionsFlowHandler(config_entries.OptionsFlow):
                     ),
                     vol.Optional(CONF_TALKBACK, default=current_talkback): bool,
                     vol.Optional(CONF_LAN_STREAMING, default=current_lan_streaming): bool,
+                    vol.Optional(CONF_CLOUD_FALLBACK, default=current_cloud_fallback): SelectSelector(
+                        SelectSelectorConfig(options=CLOUD_FALLBACK_OPTIONS, translation_key=CONF_CLOUD_FALLBACK)
+                    ),
                 }
-            ),
+            ), user_input),
+            errors=errors,
         )
