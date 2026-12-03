@@ -18,7 +18,8 @@ STAGE_NAMES = {"a": "awake", "l": "light", "d": "deep", "o": "out", "i": "settli
 SLEEP_STAGES = ("awake", "light", "deep", "out", "settling")
 
 # If st + sd has not moved for this long, DPS 4 is considered to be the
-# persisted last session rather than a live session.
+# persisted last session rather than a live session, unless the live status
+# shows the baby has stayed in bed since (`is_session_active`).
 SESSION_STALE_AFTER_SECONDS = 300
 
 # Small tolerance for clock skew / server timestamps slightly ahead of HA.
@@ -253,11 +254,23 @@ def is_session_active(
     *,
     now: float | int | datetime | None = None,
     stale_after_seconds: int = SESSION_STALE_AFTER_SECONDS,
+    in_bed_since: float | None = None,
 ) -> bool:
     """Return True when DPS 4 looks like a live, still-updating session.
 
     DPS 4 persists the last completed session. During a live session, st + sd
     stays close to the current time because sd grows as SenseIQ tracks stages.
+
+    The monitor sends DPS 4 when the stage changes, not on a timer: st + sd is
+    the moment of the last change, so a baby who stays in one stage for longer
+    than `stale_after_seconds` (a long stretch of deep sleep) leaves st + sd
+    behind while the session goes on. `in_bed_since` covers that stretch: the
+    time SenseIQ started seeing the baby in bed without a break since, from the
+    live status (DPS 3), or None when it does not see the baby now. A session
+    whose last update came while the baby was already in bed, and who has not
+    left since, is still running. A baby put back in bed after the session's
+    last update does not revive it: that is a new session, and the monitor
+    reports it in DPS 4 as it starts.
     """
     end = session_end_timestamp(session)
     if end is None:
@@ -276,7 +289,11 @@ def is_session_active(
     if age < -SESSION_FUTURE_TOLERANCE_SECONDS:
         return False
 
-    return age <= stale_after_seconds
+    if age <= stale_after_seconds:
+        return True
+
+    # The monitor's clock and Home Assistant's may differ a little, as above.
+    return in_bed_since is not None and in_bed_since <= end + SESSION_FUTURE_TOLERANCE_SECONDS
 
 
 # Stage codes in the cloud daily summary (m.solution.sleep.session.day). Same as

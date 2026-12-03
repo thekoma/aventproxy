@@ -97,6 +97,9 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
         # timer that re-evaluates entities once it would go stale.
         self._senseiq_pushed_at: float | None = None
         self._senseiq_stale_unsub = None
+        # Wall-clock time SenseIQ started seeing the baby, without a break
+        # since; None while it does not (see `baby_in_bed_since`).
+        self._in_bed_since: float | None = None
         self._rssi_refreshed_at = None
         # SenseIQ nightly sleep summary (cloud aggregate), decoded in senseiq.py.
         self.sleep_day: dict | None = None
@@ -195,6 +198,42 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
         """Whether the SenseIQ live status has stopped arriving; see senseiq.status_is_stale."""
         return senseiq.status_is_stale(self.lan_connected, self._senseiq_pushed_at, time.monotonic())
 
+    @property
+    def baby_in_bed_since(self) -> float | None:
+        """Since when SenseIQ has seen the baby without a break, in epoch seconds.
+
+        None while it does not see the baby, or while its status is stale. It
+        lets a sleep session outlast the quiet stretches between its DPS 4
+        updates (`senseiq.is_session_active`).
+        """
+        if self.senseiq_status_stale:
+            return None
+        return self._in_bed_since
+
+    @property
+    def _senseiq_pushes_live(self) -> bool:
+        """Whether the LAN session is pushing the SenseIQ status right now."""
+        return (
+            self.lan_connected
+            and self._senseiq_pushed_at is not None
+            and not self.senseiq_status_stale
+        )
+
+    @callback
+    def _note_senseiq_status(self, raw: Any) -> None:
+        """Follow the baby's presence through a SenseIQ status (DPS 3).
+
+        A status that cannot be read leaves it as it was. Seeing the baby again
+        after a gap starts a new stretch: the stretch tells a session that went
+        quiet while the baby slept from one that ended before the baby was
+        put back in bed.
+        """
+        present = senseiq.is_baby_present(raw)
+        if present is False:
+            self._in_bed_since = None
+        elif present and self._in_bed_since is None:
+            self._in_bed_since = time.time()
+
     @callback
     def _note_senseiq_push(self) -> None:
         """Record a DPS 3 push and re-check the entities once it would go stale.
@@ -212,6 +251,8 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
     @callback
     def _senseiq_went_stale(self, _now=None) -> None:
         self._senseiq_stale_unsub = None
+        # The pushes stop when the baby leaves, so the stretch ends here.
+        self._in_bed_since = None
         _LOGGER.debug(
             "SenseIQ status for %s went stale after %ss without a push",
             self.camera_name, senseiq.STATUS_STALE_AFTER_SECONDS,
@@ -240,6 +281,7 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
 
         if DPS_SENSEIQ_STATUS in dps:
             self._note_senseiq_push()
+            self._note_senseiq_status(dps[DPS_SENSEIQ_STATUS])
         dps = self._hold_lullaby_state(dps)
         self._show_lan_state({**self.data, **dps})
 
@@ -614,6 +656,10 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
             # model would cost a cloud call per poll for nothing.
             if DPS_SENSEIQ_STATUS in api_dps or DPS_SENSEIQ_STATUS in (self.data or {}):
                 await self._refresh_sleep_day()
+            # While the LAN pushes the status every few seconds, the cloud's
+            # copy lags it and would cut the stretch short (or start it late).
+            if DPS_SENSEIQ_STATUS in api_dps and not self._senseiq_pushes_live:
+                self._note_senseiq_status(api_dps[DPS_SENSEIQ_STATUS])
             changed = dps_delta(self.data, api_dps)
             if changed:
                 _LOGGER.debug("Cloud poll changed DPS for %s: %s", self.camera_name, changed)
