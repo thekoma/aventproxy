@@ -153,8 +153,11 @@ class _SenseIQEntity(CoordinatorEntity, SensorEntity):
             (self.coordinator.data or {}).get(DPS_SLEEP_SESSION)
         )
 
-    def _session_active(self) -> bool:
-        return senseiq.is_session_active(self._session())
+    def _session_active(self, session: dict | None) -> bool:
+        """Whether DPS 4 is a running session, kept up while the baby stays in bed."""
+        return senseiq.is_session_active(
+            session, in_bed_since=self.coordinator.baby_in_bed_since
+        )
 
 
 class AventBreathingSensor(_SenseIQEntity):
@@ -204,7 +207,7 @@ class AventSenseIQStateSensor(_SenseIQEntity):
         end = senseiq.session_end_timestamp(session)
 
         attrs = {
-            "session_active": senseiq.is_session_active(session),
+            "session_active": self._session_active(session),
         }
 
         if session:
@@ -229,7 +232,7 @@ class AventSleepStartSensor(_SenseIQEntity):
     @property
     def native_value(self) -> datetime | None:
         session = self._session()
-        if not session or not senseiq.is_session_active(session):
+        if not session or not self._session_active(session):
             return None
 
         start = session.get("start")
@@ -241,7 +244,7 @@ class AventSleepStartSensor(_SenseIQEntity):
     @property
     def extra_state_attributes(self) -> dict:
         session = self._session()
-        return {"session_active": senseiq.is_session_active(session)}
+        return {"session_active": self._session_active(session)}
 
 
 class AventSleepDurationSensor(_SenseIQEntity):
@@ -260,7 +263,7 @@ class AventSleepDurationSensor(_SenseIQEntity):
     @property
     def native_value(self) -> int | None:
         session = self._session()
-        if not session or not senseiq.is_session_active(session):
+        if not session or not self._session_active(session):
             return None
         return session.get("duration_seconds")
 
@@ -270,7 +273,7 @@ class AventSleepDurationSensor(_SenseIQEntity):
         if not session:
             return None
 
-        active = senseiq.is_session_active(session)
+        active = self._session_active(session)
         totals = session.get("totals_seconds") or {}
 
         return {
@@ -297,7 +300,7 @@ class AventSleepStageSensor(_SenseIQEntity):
     @property
     def native_value(self) -> str | None:
         session = self._session()
-        if not session or not senseiq.is_session_active(session):
+        if not session or not self._session_active(session):
             return None
         return session.get("current_stage")
 
@@ -307,7 +310,7 @@ class AventSleepStageSensor(_SenseIQEntity):
         if not session:
             return None
 
-        active = senseiq.is_session_active(session)
+        active = self._session_active(session)
         return {
             "session_active": active,
             "current_stage_seconds": (

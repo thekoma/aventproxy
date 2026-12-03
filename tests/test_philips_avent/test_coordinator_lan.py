@@ -932,3 +932,123 @@ class TestAMirrorCannotFailADeliveredCommand:
         warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
         assert len(warnings) == 1
         assert "failed (TimeoutError)" in warnings[0]
+
+
+def _sleep_session(start: int, duration: int, stage: str) -> str:
+    """DPS 4 as the monitor sends it: base64 of the hex of the session JSON."""
+    import base64
+    import json
+
+    session = {"st": start, "sd": duration, "css": stage, "cssd": 0, "ssd": [{stage: duration}]}
+    return base64.b64encode(json.dumps(session).encode().hex().encode()).decode()
+
+
+IN_BED = '{"r":"b","br":27}'
+MOVING = '{"r":"m","br":0}'
+OUT_OF_BED = '{"r":"o","br":0}'
+
+
+class TestSleepSessionWhileInBed:
+    """The session outlasts the quiet stretches between DPS 4 updates.
+
+    The monitor sends DPS 4 when the stage changes; in between only DPS 3 comes,
+    every few seconds. The stage, the start and the duration went unknown five
+    minutes after each change, while the baby slept on.
+    """
+
+    @pytest.fixture
+    def clock(self, monkeypatch):
+        import time
+
+        now = [1_796_320_000.0]
+        monkeypatch.setattr(time, "time", lambda: now[0])
+        return now
+
+    def _sensors(self, sensor, coordinator):
+        return (
+            sensor.AventSleepStageSensor(coordinator, "cam"),
+            sensor.AventSleepStartSensor(coordinator, "cam"),
+        )
+
+    def test_a_night_with_long_stretches_in_one_stage(self, make, platforms, clock):
+        _, sensor = platforms
+        coordinator = make(3.4, data={})
+        stage, since = self._sensors(sensor, coordinator)
+        put_in_bed = int(clock[0])
+
+        coordinator._on_lan_dps_update({"3": IN_BED, "4": _sleep_session(put_in_bed, 0, "i")})
+        clock[0] += 1800
+        coordinator._on_lan_dps_update({"3": IN_BED, "4": _sleep_session(put_in_bed, 1800, "d")})
+        assert stage.native_value == "deep"
+
+        # An hour of deep sleep: the status keeps coming, DPS 4 does not.
+        for _ in range(60):
+            clock[0] += 60
+            coordinator._on_lan_dps_update({"3": MOVING if _ % 7 == 0 else IN_BED})
+        assert stage.native_value == "deep"
+        assert stage.extra_state_attributes["session_active"] is True
+        assert since.native_value.timestamp() == put_in_bed
+
+        # Taken out of bed: the session ends, as before.
+        coordinator._on_lan_dps_update({"3": OUT_OF_BED})
+        assert stage.native_value is None
+        assert since.native_value is None
+
+    def test_a_session_that_ended_before_the_baby_was_put_back_stays_ended(
+        self, make, platforms, clock
+    ):
+        _, sensor = platforms
+        coordinator = make(3.4, data={})
+        stage, _ = self._sensors(sensor, coordinator)
+        nap = int(clock[0])
+        coordinator._on_lan_dps_update({"3": IN_BED, "4": _sleep_session(nap, 3600, "a")})
+        clock[0] += 3600
+        coordinator._on_lan_dps_update({"3": OUT_OF_BED})
+
+        # Back in bed three hours later; the monitor has not sent the new session yet.
+        clock[0] += 3 * 3600
+        coordinator._on_lan_dps_update({"3": IN_BED})
+        clock[0] += 400
+        coordinator._on_lan_dps_update({"3": IN_BED})
+        assert stage.native_value is None
+
+    def test_a_stale_status_ends_the_stretch(self, make, clock):
+        coordinator = make(3.4, data={})
+        coordinator._on_lan_dps_update({"3": IN_BED})
+        assert coordinator.baby_in_bed_since == clock[0]
+        coordinator._senseiq_went_stale()
+        assert coordinator._in_bed_since is None
+
+    def test_an_unreadable_status_leaves_the_stretch_alone(self, make, clock):
+        coordinator = make(3.4, data={})
+        coordinator._on_lan_dps_update({"3": IN_BED})
+        started = clock[0]
+        clock[0] += 60
+        coordinator._on_lan_dps_update({"3": "garbage"})
+        assert coordinator.baby_in_bed_since == started
+
+    def test_the_cloud_copy_does_not_cut_a_pushed_stretch_short(self, make, clock):
+        class LaggingCloud(FakeApi):
+            async def get_device(self, dev_id):
+                return {"dps": {"3": OUT_OF_BED}}
+
+        coordinator = make(3.3, data={"138": False}, api=LaggingCloud())
+        coordinator._on_lan_dps_update({"3": IN_BED})
+        started = clock[0]
+        asyncio.run(coordinator._poll_cloud())
+        assert coordinator.baby_in_bed_since == started
+
+    def test_without_lan_pushes_the_cloud_status_is_followed(self, make, clock):
+        class Cloud(FakeApi):
+            status = IN_BED
+
+            async def get_device(self, dev_id):
+                return {"dps": {"3": self.status}}
+
+        api = Cloud()
+        coordinator = make(None, data={"138": False}, api=api)
+        asyncio.run(coordinator._poll_cloud())
+        assert coordinator.baby_in_bed_since == clock[0]
+        api.status = OUT_OF_BED
+        asyncio.run(coordinator._poll_cloud())
+        assert coordinator.baby_in_bed_since is None
