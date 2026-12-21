@@ -78,6 +78,11 @@ type RTSPServer struct {
 	RTSPPassword string
 	auth         *digestAuth
 
+	// AACFFmpeg is the ffmpeg that adds an AAC copy of the audio (aac.go),
+	// for Home Assistant's HLS, to a connection that asks for it with
+	// ?audio=aac; "" offers it to none.
+	AACFFmpeg string
+
 	// BindAddress limits the interfaces the RTSP server listens on. Without
 	// RTSPPassword the server has no authentication, so anyone who can reach
 	// the port can watch the camera. Accepted values (see bindHosts):
@@ -195,7 +200,19 @@ type RTSPClient struct {
 	audioRTCPChannel     byte
 	backAudioRTPChannel  byte
 	backAudioRTCPChannel byte
-	setupCount           int
+	// Which tracks the client set up: a TCP client gets only those
+	// (RTPForwarder.AddTCPClientTracks).
+	videoSetUp, audioSetUp bool
+	// The AAC track (aac.go): aacAudio when the connection asked for it in
+	// its DESCRIBE (?audio=aac) and the server has ffmpeg, aacSetUp when it
+	// set the track up.
+	aacAudio      bool
+	aacSetUp      bool
+	aacRTPPort    int
+	aacRTPChannel byte
+	// unmatchedSetUp: a SETUP whose URL named no track (handleSetup).
+	unmatchedSetUp bool
+	setupCount     int
 
 	// attached is closed once the client has joined its stream, or was
 	// refused (see joinStream). Nil for a client that never joins one.
@@ -811,6 +828,10 @@ func NewCameraStream(camera *storage.CameraInfo, resolution string, user *storag
 	}
 
 	stream.forwarder = NewRTPForwarder()
+	if server != nil {
+		stream.forwarder.AACFFmpeg = server.AACFFmpeg
+		stream.forwarder.AACLabel = camera.DeviceName
+	}
 	if server.talkOnDemand() {
 		stream.talk = newTalker(camera.DeviceName, stream.openTalkSession)
 	}

@@ -20,6 +20,7 @@ from homeassistant.helpers.selector import (
 from .api import PhilipsAventAPI, TuyaAPIError, classify_login_error
 from .const import (
     CLOUD_FALLBACK_OPTIONS,
+    CONF_AAC_AUDIO,
     CONF_API_HOST,
     CONF_BRIDGE_HOST,
     CONF_BRIDGE_PORT,
@@ -34,6 +35,7 @@ from .const import (
     CONF_SNAPSHOT_INTERVAL,
     CONF_TALKBACK,
     CONF_UID,
+    DEFAULT_AAC_AUDIO,
     DEFAULT_BRIDGE_HOST,
     DEFAULT_BRIDGE_PORT,
     DEFAULT_CLOUD_FALLBACK,
@@ -446,6 +448,7 @@ class PhilipsAventOptionsFlowHandler(config_entries.OptionsFlow):
             CONF_CLOUD_FALLBACK, DEFAULT_CLOUD_FALLBACK
         )
         current_rtsp_auth = self.config_entry.options.get(CONF_RTSP_AUTH, DEFAULT_RTSP_AUTH)
+        current_aac_audio = self.config_entry.options.get(CONF_AAC_AUDIO, DEFAULT_AAC_AUDIO)
 
         return self.async_show_form(
             step_id="init",
@@ -465,6 +468,7 @@ class PhilipsAventOptionsFlowHandler(config_entries.OptionsFlow):
                         SelectSelectorConfig(options=CLOUD_FALLBACK_OPTIONS, translation_key=CONF_CLOUD_FALLBACK)
                     ),
                     vol.Optional(CONF_RTSP_AUTH, default=current_rtsp_auth): bool,
+                    vol.Optional(CONF_AAC_AUDIO, default=current_aac_audio): bool,
                 }
             ), user_input),
             errors=errors,

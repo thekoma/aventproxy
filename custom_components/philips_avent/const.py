@@ -271,6 +271,15 @@ def active_status_token(options: dict) -> str | None:
     return options.get(CONF_BRIDGE_STATUS_TOKEN) or None
 
 
+# The camera's stream URL asks the bridge for an AAC copy of the G.711 audio
+# (?audio=aac, see build_rtsp_url), because Home Assistant's HLS keeps only AAC
+# and MP3 and plays the cameras without sound. Costs one ffmpeg per stream
+# while Home Assistant plays it; other clients of the bridge are not affected.
+# A bridge before 2026.12.0 ignores the query.
+CONF_AAC_AUDIO = "aac_audio"
+DEFAULT_AAC_AUDIO = False
+
+
 def lullaby_report_id(raw: object) -> int | None:
     """The track id in a DPS 248 report, or None when there is none.
 
@@ -552,6 +561,7 @@ def build_rtsp_url(
     path: str | None = None,
     *,
     password: str | None = None,
+    aac_audio: bool = False,
 ) -> str:
     """Build the RTSP URL Home Assistant should pull the stream from.
 
@@ -564,9 +574,13 @@ def build_rtsp_url(
 
     ``password`` puts the bridge's RTSP credentials in the URL. Such a URL is a
     secret: log ``redact_rtsp_url`` of it instead.
+
+    ``aac_audio`` asks the bridge for the AAC copy of the audio on this
+    connection (``?audio=aac``); an older bridge ignores the query.
     """
     auth = f"{RTSP_USER}:{quote(password, safe='')}@" if password else ""
-    return f"rtsp://{auth}{host or DEFAULT_BRIDGE_HOST}:{port}/{path or sanitize_rtsp_path(name, cam_id)}"
+    query = "?audio=aac" if aac_audio else ""
+    return f"rtsp://{auth}{host or DEFAULT_BRIDGE_HOST}:{port}/{path or sanitize_rtsp_path(name, cam_id)}{query}"
 
 
 def redact_rtsp_url(url: str) -> str:

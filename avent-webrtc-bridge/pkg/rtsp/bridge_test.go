@@ -202,9 +202,9 @@ func TestOfferMedias(t *testing.T) {
 // the experiment never changes what a consumer has to cope with.
 func TestRTSPDescriptionIgnoresWebRTCAudio(t *testing.T) {
 	server, cs := newTestCameraStream(t)
-	before := server.generateSDP(cs.camera, "rtsp://localhost/cam")
+	before := server.generateSDP(cs.camera, "rtsp://localhost/cam", false)
 	server.WebRTCAudio = WebRTCAudioNone
-	after := server.generateSDP(cs.camera, "rtsp://localhost/cam")
+	after := server.generateSDP(cs.camera, "rtsp://localhost/cam", false)
 	strip := func(sdp string) string { return sdp[strings.Index(sdp, "s="):] } // o= carries the time
 	if strip(before) != strip(after) || !strings.Contains(after, "m=audio") {
 		t.Fatalf("the RTSP description changed with webrtc_audio=none:\n%s\n---\n%s", before, after)

@@ -261,7 +261,7 @@ func TestSDPAdvertisesBackchannelOnlyWithTalkback(t *testing.T) {
 	camera := &storage.CameraInfo{DeviceID: "dev1", DeviceName: "Monitor"}
 
 	off := NewRTSPServer(0, nil)
-	sdp := off.generateSDP(camera, "rtsp://host:38554/Monitor")
+	sdp := off.generateSDP(camera, "rtsp://host:38554/Monitor", false)
 	if strings.Contains(sdp, "/backchannel") {
 		t.Error("talkback off: the SDP must not advertise a return channel")
 	}
@@ -271,7 +271,7 @@ func TestSDPAdvertisesBackchannelOnlyWithTalkback(t *testing.T) {
 
 	on := NewRTSPServer(0, nil)
 	on.Talkback = true
-	sdp = on.generateSDP(camera, "rtsp://host:38554/Monitor")
+	sdp = on.generateSDP(camera, "rtsp://host:38554/Monitor", false)
 	if !strings.Contains(sdp, "/backchannel") {
 		t.Error("talkback on: the SDP must advertise the return channel")
 	}

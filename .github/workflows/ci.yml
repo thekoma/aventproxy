@@ -78,7 +78,13 @@ jobs:
         run: ./avent-webrtc-bridge --help
 
   docker-addon:
-    runs-on: ubuntu-latest
+    # Both architectures the add-on is published for: the image's ffmpeg is
+    # built from source in it, and arm64 would otherwise first be built at
+    # release.
+    strategy:
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
     needs: [test-python, test-go]
     steps:
       - uses: actions/checkout@v7
@@ -95,3 +101,17 @@ jobs:
       - name: Verify binary in container
         run: |
           docker run --rm aventproxy-bridge:test avent-webrtc-bridge --help
+
+      # The bridge's own arguments for the AAC copy (ffmpegAACArgs in
+      # pkg/rtsp/aac.go) on 0.2 s of mu-law silence; the output must start
+      # with an ADTS sync word. Distroless has no shell, so the check runs
+      # here.
+      - name: Encode with the image's ffmpeg
+        run: |
+          head -c 1600 /dev/zero | tr '\0' '\377' |
+            docker run --rm -i --entrypoint /usr/local/bin/ffmpeg aventproxy-bridge:test \
+              -hide_banner -loglevel error -probesize 32 -analyzeduration 0 \
+              -f mulaw -ar 8000 -ac 1 -i pipe:0 \
+              -c:a aac -b:a 32k -ar 16000 -ac 1 -f adts -flush_packets 1 pipe:1 > out.aac
+          ls -l out.aac
+          test "$(head -c 2 out.aac | od -An -tx1 | tr -d ' \n' | cut -c1-3)" = fff

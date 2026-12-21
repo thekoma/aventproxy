@@ -87,7 +87,7 @@ func TestDownsamplerKeepsStateAcrossCalls(t *testing.T) {
 
 func TestAddonSDPAnnouncesPCMU(t *testing.T) {
 	// encodeMuLaw's shortcut relies on this: add-on cameras carry no Skill.
-	sdp := NewRTSPServer(0, nil).generateSDP(&storage.CameraInfo{DeviceID: "d", DeviceName: "n"}, "rtsp://h/n")
+	sdp := NewRTSPServer(0, nil).generateSDP(&storage.CameraInfo{DeviceID: "d", DeviceName: "n"}, "rtsp://h/n", false)
 	for _, want := range []string{"PCMU/8000", "H264/90000"} {
 		if !strings.Contains(sdp, want) {
 			t.Errorf("SDP lacks %s:\n%s", want, sdp)
