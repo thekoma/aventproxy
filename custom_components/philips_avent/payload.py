@@ -94,9 +94,14 @@ def build_bridge_config(
     bridge_port: int,
     cameras: list,
     talkback: bool = False,
+    lan_talk: bool = False,
     uid: str = "",
     lan_streaming: bool = True,
     lan: dict[str, dict] | None = None,
+    status_port: int = 0,
+    cloud_fallback: str = "webrtc",
+    rtsp_password: str | None = None,
+    status_token: str | None = None,
 ) -> dict:
     """Build the bridge JSON the add-on reads.
 
@@ -105,20 +110,36 @@ def build_bridge_config(
     by any other host (issues #44, #58). `talkback` asks the camera for two-way
     audio, which the monitor answers by stopping a playing lullaby, so it
     defaults to off (issue #72).
+    `lan_talk` lets a talk on demand use the stream's own LAN or imm session;
+    it is written only with `talkback` on as well, the only case the bridge
+    reads it, so the file stays the same without it.
     `uid` and `lan_streaming` steer the LAN path; `lan` maps a camera id to its
     `local_key`, `p2p_password`, `lan_ip` and `lan_protocol`.
+    `cloud_fallback` is what a stream uses when it does not take the LAN path:
+    "webrtc" (the default), "webrtc_lan", which keeps the WebRTC media on the
+    local network (no STUN/TURN, LAN host candidates only), or "none", the LAN
+    only (the caller passes talkback off with it: const.talkback_enabled). It
+    is written only when it is not the default, so the file, and with it the
+    bridge, stays the same on upgrade.
+    `rtsp_password` makes every RTSP request authenticate (the camera
+    entity's stream URL carries it) and `status_token` guards /status, so it
+    is written only with `status_port`; without them, as before, neither asks
+    for anything.
 
     With LAN streaming off the bridge never uses the local key or the P2P
     password, so they stay out of a file that every backup copies. The address
     and protocol stay: they are no credentials, and the next setup seeds the LAN
     client from them, which keeps the file the same across restarts.
+
+    `status_port` turns on the bridge's /status for the Stream path sensor; the
+    key is written only when it is set, so the file stays as it was without it.
     """
     if not lan_streaming:
         lan = {
             camera_id: {**values, "local_key": "", "p2p_password": ""}
             for camera_id, values in (lan or {}).items()
         }
-    return {
+    config = {
         "signing_key": signing_key,
         "sid": sid,
         "ecode": ecode,
@@ -128,11 +149,20 @@ def build_bridge_config(
         "package_name": package_name,
         "api_host": api_host,
         "talkback": talkback,
+        **({"lan_talk": True} if talkback and lan_talk else {}),
         "uid": uid,
         "lan_streaming": lan_streaming,
+        **({"rtsp_password": rtsp_password} if rtsp_password else {}),
         "bridge_port": bridge_port,
         "cameras": build_cameras_payload(cameras, lan),
     }
+    if status_port:
+        config["status_port"] = status_port
+        if status_token:
+            config["status_token"] = status_token
+    if cloud_fallback != "webrtc":  # const.CLOUD_FALLBACK_WEBRTC; this module imports nothing from const
+        config["cloud_fallback"] = cloud_fallback
+    return config
 
 
 def build_cameras_payload(cameras: list, lan: dict[str, dict] | None = None) -> list:

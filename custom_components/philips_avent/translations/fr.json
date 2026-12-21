@@ -60,15 +60,44 @@
         "data": {
           "bridge_host": "Hôte du pont",
           "bridge_port": "Port RTSP du pont",
+          "lan_talk": "Audio bidirectionnel sur le réseau local",
           "talkback": "Audio bidirectionnel (interphone)",
-          "lan_streaming": "Streaming sur le réseau local"
+          "lan_streaming": "Streaming sur le réseau local",
+          "aac_audio": "Son pour le lecteur de Home Assistant (AAC)",
+          "rtsp_auth": "Mot de passe sur les flux RTSP",
+          "cloud_fallback": "Repli cloud",
+          "snapshot_interval": "Intervalle des instantanés (minutes)"
         },
         "data_description": {
           "bridge_host": "Emplacement où Home Assistant peut joindre le pont WebRTC. Laissez localhost si vous utilisez l'add-on ; indiquez le nom du conteneur ou l'adresse IP si vous exécutez le pont ailleurs vous-même.",
           "bridge_port": "Port sur lequel le pont WebRTC écoute (par défaut : 38554)",
+          "lan_talk": "Avec l'audio bidirectionnel activé et l'option Talkback mode de l'add-on réglée sur on_demand, la parole passe par la session LAN ou imm du flux, comme dans l'application Philips, au lieu d'ouvrir une session WebRTC via le cloud. Nécessite le pont 2026.12.0 ou plus récent (un pont plus ancien l'ignore) ; voir « Two-way audio over the LAN » dans le README.",
           "talkback": "Activez pour parler dans la pièce, depuis Home Assistant 2026.11 (aperçu Labs, HTTPS et WebRTC) ou un autre client qui envoie de l'audio sur le flux. Avec l'option Talkback mode de l'add-on réglée sur on_demand, sa valeur par défaut, l'audio bidirectionnel n'est demandé au moniteur que pendant qu'on parle ; avec session, et par défaut si vous exécutez le pont vous-même sans l'add-on, chaque flux le demande, ce qui fait que le moniteur arrête une berceuse en cours et la redémarre depuis le début quand vous fermez le flux.",
-          "lan_streaming": "Diffuser via le réseau local lorsque le moniteur le permet. Désactivez-le si votre flux a cessé de fonctionner après une mise à jour."
+          "lan_streaming": "Diffuser via le réseau local lorsque le moniteur le permet. Désactivez-le si votre flux a cessé de fonctionner après une mise à jour.",
+          "aac_audio": "Home Assistant demande au pont une copie AAC du son, dont son propre lecteur (HLS) a besoin pour lire le son ; les autres lecteurs, comme Frigate, reçoivent les flux comme avant. Nécessite le pont 2026.12.0 ou plus récent (un pont plus ancien l'ignore) ; voir « Sound in Home Assistant's own player (AAC) » dans le README.",
+          "rtsp_auth": "Le pont demande un mot de passe à chaque client RTSP, que Home Assistant crée et met dans l'URL du flux de la caméra. Nécessite le pont 2026.12.0 ou plus récent (un pont plus ancien l'ignore) ; voir « Who can reach the RTSP stream » dans le README.",
+          "cloud_fallback": "Ce qu'un flux utilise lorsqu'il ne passe pas par le streaming sur le réseau local : WebRTC, la valeur par défaut, peut faire passer la vidéo par Internet via les serveurs STUN et TURN de Tuya ; WebRTC uniquement sur le réseau local la garde sur votre réseau et ne se connecte que si le pont et la caméra sont sur ce même réseau ; « Aucun » diffuse uniquement sur le réseau local, sans audio bidirectionnel et sans aucun contact du pont avec le cloud (l'intégration elle-même utilise toujours le cloud). Nécessite le pont 2026.12.0 ou plus récent (un pont plus ancien l'ignore) ; voir « Cloud fallback » dans le README.",
+          "snapshot_interval": "Par défaut, chaque image de la caméra (une carte de tableau de bord, camera.snapshot) est récupérée via le pont, et chaque récupération peut démarrer le flux du moniteur pendant environ une demi-minute (si aucun ne tourne sur le pont), ce qui peut mettre en pause une berceuse en cours. Indiquez un nombre de minutes, par exemple 10, pour récupérer au plus une image par intervalle et afficher la dernière entre-temps : moins de démarrages du flux, mais l'image peut dater d'autant de minutes. Si un nombre est indiqué, l'image vient du flux de Home Assistant tant qu'il tourne. 0 (valeur par défaut) récupère une nouvelle image à chaque demande."
         }
+      }
+    },
+    "error": {
+      "no_cloud_needs_lan": "Le repli cloud « Aucun » diffuse uniquement via le réseau local : activez le streaming sur le réseau local ou choisissez un autre repli cloud.",
+      "no_cloud_no_talkback": "Le repli cloud « Aucun » n'a pas d'audio bidirectionnel, qui passe par une session cloud : désactivez l'audio bidirectionnel ou choisissez un autre repli cloud."
+    }
+  },
+  "issues": {
+    "rtsp_password_not_enforced": {
+      "title": "Le pont ne demande pas le mot de passe RTSP",
+      "description": "« Mot de passe sur les flux RTSP » est activé, mais le pont à {bridge} répond à une requête RTSP sans mot de passe au lieu de la refuser : toute personne qui atteint son port peut donc toujours voir et entendre la caméra. Un pont antérieur à {version} ignore le mot de passe : mettez à jour l'add-on du pont, ou votre image du pont, vers {version} ou plus récent. S'il est à jour, redémarrez-le pour qu'il lise la nouvelle configuration du pont. Ce problème disparaît de lui-même dans la demi-heure une fois que le pont demande le mot de passe. Recharger l'intégration l'efface tout de suite ; il revient environ une minute plus tard si le pont ne demande toujours pas le mot de passe."
+    }
+  },
+  "selector": {
+    "cloud_fallback": {
+      "options": {
+        "webrtc": "WebRTC (par défaut)",
+        "webrtc_lan": "WebRTC uniquement sur le réseau local",
+        "none": "Aucun (réseau local uniquement)"
       }
     }
   },
@@ -102,6 +131,15 @@
           "settling": "Initialisation"
         }
       },
+      "stream_path": {
+        "name": "Chemin du flux",
+        "state": {
+          "local": "Local",
+          "imm": "imm (signalisation cloud)",
+          "webrtc": "WebRTC",
+          "idle": "Inactif"
+        }
+      },
       "device_errors": {
         "name": "Erreurs de l'appareil"
       },
@@ -119,6 +157,12 @@
       },
       "night_awake": {
         "name": "Éveillé (nuit)"
+      },
+      "lullaby_time_left": {
+        "name": "Temps restant de la berceuse"
+      },
+      "night_light_time_left": {
+        "name": "Temps restant de la veilleuse"
       }
     },
     "binary_sensor": {
@@ -146,10 +190,10 @@
         "name": "Veilleuse"
       },
       "motion_alert": {
-        "name": "Alerte mouvement"
+        "name": "Détecter les mouvements"
       },
       "sound_alert": {
-        "name": "Alerte son"
+        "name": "Détecter les sons"
       },
       "privacy_mode": {
         "name": "Mode privé"
@@ -161,7 +205,10 @@
         "name": "Alerte réveil"
       },
       "cry_alert": {
-        "name": "Alerte pleurs"
+        "name": "Détecter les pleurs"
+      },
+      "temp_alert": {
+        "name": "Alerte température"
       }
     },
     "number": {
@@ -173,11 +220,20 @@
       },
       "awake_alert_delay": {
         "name": "Délai d'alerte réveil"
+      },
+      "temp_high_threshold": {
+        "name": "Limite haute alerte température"
+      },
+      "temp_low_threshold": {
+        "name": "Limite basse alerte température"
       }
     },
     "select": {
       "lullaby_track": {
         "name": "Berceuse"
+      },
+      "lullaby_recording": {
+        "name": "Enregistrement"
       },
       "play_mode": {
         "name": "Mode de lecture"
@@ -187,6 +243,22 @@
       },
       "night_light_timer": {
         "name": "Minuterie veilleuse"
+      },
+      "motion_sensitivity": {
+        "name": "Sensibilité au mouvement",
+        "state": {
+          "low": "Faible",
+          "medium": "Moyenne",
+          "high": "Élevée"
+        }
+      },
+      "sound_sensitivity": {
+        "name": "Sensibilité au son",
+        "state": {
+          "low": "Faible",
+          "medium": "Moyenne",
+          "high": "Élevée"
+        }
       }
     },
     "button": {
@@ -228,6 +300,42 @@
         "end_date": {
           "name": "Date de fin",
           "description": "Dernier jour, inclus. Aujourd'hui par défaut."
+        }
+      }
+    },
+    "upload_lullaby": {
+      "name": "Téléverser une berceuse",
+      "description": "Enregistre un fichier audio comme l'une des deux berceuses personnalisées de la caméra, les emplacements que l'application Philips remplit par enregistrement. Elle apparaît ensuite dans la sélection de berceuse.",
+      "fields": {
+        "device_id": {
+          "name": "Caméra",
+          "description": "Le babyphone vers lequel téléverser."
+        },
+        "file": {
+          "name": "Fichier",
+          "description": "Chemin absolu d'un fichier audio lisible par Home Assistant, par exemple sous /media. Tout format lu par ffmpeg."
+        },
+        "name": {
+          "name": "Nom",
+          "description": "Nom affiché dans la sélection de berceuse. Par défaut, le nom du fichier."
+        },
+        "max_duration": {
+          "name": "Durée maximale",
+          "description": "Un audio plus long est coupé à cette durée. L'application enregistre au plus 90 secondes ; au-delà, ce n'est pas testé."
+        }
+      }
+    },
+    "delete_lullaby": {
+      "name": "Supprimer une berceuse",
+      "description": "Supprime l'une des berceuses personnalisées de la caméra pour libérer son emplacement. Les berceuses prédéfinies ne peuvent pas être supprimées.",
+      "fields": {
+        "device_id": {
+          "name": "Caméra",
+          "description": "Le babyphone qui contient l'enregistrement."
+        },
+        "recording": {
+          "name": "Enregistrement",
+          "description": "Nom de l'enregistrement tel que la sélection de berceuse l'affiche, ou son identifiant."
         }
       }
     }

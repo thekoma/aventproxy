@@ -174,6 +174,7 @@ const (
 // ends. When the bridge exited on its own, why says how.
 func (s *Supervisor) runBridge(ctx context.Context, path, bind string) (result outcome, why string) {
 	s.logf("Using bridge config: %s", path)
+	s.warnIfOpen(bind, path)
 	sum, readable := fileSum(path)
 	cmd := exec.Command(s.Bridge[0], append(slices.Clone(s.Bridge[1:]), s.bridgeArgs(path, bind)...)...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
@@ -341,7 +342,8 @@ func (s *Supervisor) warnOnExtraConfigs() {
 	s.logf("that do not belong to your current integration entry by hand.")
 }
 
-// rtspBind says where the RTSP server listens. It has no authentication, so it
+// rtspBind says where the RTSP server listens. Without the integration's
+// "Password on the RTSP streams" option it has no authentication, so it
 // stays on loopback unless the user opens it on purpose: Home Assistant shares
 // the host network with the add-on and reaches it at rtsp://localhost:<port>.
 // Bind (RTSP_BIND_ADDRESS, for docker-compose setups that have no options.json)
@@ -361,12 +363,27 @@ func (s *Supervisor) logBanner(bind string) {
 	s.logf("Philips Avent WebRTC Bridge")
 	s.logf("RTSP bind: %s", bind)
 	s.logf("==============================")
+}
+
+// warnIfOpen warns when the RTSP server listens beyond loopback and the config
+// at path sets no rtsp_password, so anyone who can reach the port can watch
+// and hear the camera. It runs at every bridge start: the integration's
+// "Password on the RTSP streams" option changes the config while the add-on
+// runs. A config that cannot be read counts as one without a password.
+func (s *Supervisor) warnIfOpen(bind, path string) {
 	switch bind {
 	case "localhost", "127.0.0.1", "::1", "127.0.0.1,::1":
-	default:
-		s.logf("WARNING: the RTSP server listens on '%s' and has no password:", bind)
-		s.logf("anyone who can reach this port can watch and hear the camera.")
+		return
 	}
+	var cfg struct {
+		RTSPPassword string `json:"rtsp_password"`
+	}
+	if data, err := os.ReadFile(path); err == nil && json.Unmarshal(data, &cfg) == nil && cfg.RTSPPassword != "" {
+		return
+	}
+	s.logf("WARNING: the RTSP server listens on '%s' and has no password: anyone who", bind)
+	s.logf("can reach this port can watch and hear the camera. Turn on 'Password on")
+	s.logf("the RTSP streams' in the integration to make it ask for one.")
 }
 
 // bridgeArgs builds the addon command line. An option reaches the bridge only

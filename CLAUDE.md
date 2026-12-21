@@ -26,7 +26,7 @@ Home Assistant custom integration for Philips Avent SCD973/SCD923 baby monitors.
 ```bash
 PYTHONPATH=. pytest tests/test_philips_avent/ -v          # all tests
 PYTHONPATH=. pytest tests/test_philips_avent/test_api_signing.py -v  # single file
-ruff check custom_components/ examples/ tools/ --ignore E501         # lint
+ruff check custom_components/ examples/ tools/ standalone/ --ignore E501         # lint
 ```
 
 Dependencies for tests: `pip install pytest pycryptodome aiohttp voluptuous`
@@ -56,7 +56,8 @@ coordinator.py polls device state ◀──────────────�
          ├── switch.py    → night light, motion/sound alerts, privacy mode
          ├── number.py    → brightness (DPS 158), volume (DPS 209)
          ├── button.py    → lullaby play/pause/next/prev
-         ├── select.py    → lullaby track picker (15 tracks)
+         ├── select.py    → lullaby track picker (presets) + recording picker (custom), ids from audio.py
+         ├── services.py  → upload_lullaby / delete_lullaby actions (audio.py: catalogue, upload, encryption)
          └── binary_sensor.py
 
 __init__.py writes philips_avent_bridge.json ──▶ aventproxy-bridge reads it ──▶ RTSP stream

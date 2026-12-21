@@ -115,6 +115,10 @@ func Unpack55AA33(key, frame []byte) (Header, []byte, error) {
 		}
 		body = body[len(versionHeader33):]
 	case (retcodeLen + len(versionHeader33)) % aes.BlockSize:
+		// 3 past a block is also a 3-byte body, too short for either cut
+		if len(body) < retcodeLen+len(versionHeader33) {
+			return h, nil, fmt.Errorf("lan: cmd %d carries %d bytes, not whole blocks", h.Cmd, len(body))
+		}
 		if !bytes.HasPrefix(body[retcodeLen:], versionHeader33[:3]) {
 			return h, nil, fmt.Errorf("lan: cmd %d: 19 bytes before the ciphertext but no version header", h.Cmd)
 		}

@@ -60,15 +60,44 @@
         "data": {
           "bridge_host": "Bridge host",
           "bridge_port": "Bridge RTSP port",
+          "lan_talk": "Two-way audio over the LAN",
           "talkback": "Two-way audio (talkback)",
-          "lan_streaming": "LAN streaming"
+          "lan_streaming": "LAN streaming",
+          "aac_audio": "Sound for Home Assistant's own player (AAC)",
+          "rtsp_auth": "Password on the RTSP streams",
+          "cloud_fallback": "Cloud fallback",
+          "snapshot_interval": "Snapshot interval (minutes)"
         },
         "data_description": {
           "bridge_host": "Where Home Assistant can reach the WebRTC bridge. Leave it as localhost when you use the add-on; set the container name or IP address if you run the bridge yourself, elsewhere.",
           "bridge_port": "Port the WebRTC bridge listens on (default: 38554)",
+          "lan_talk": "With two-way audio on and the add-on's Talkback mode on_demand, a talk goes over the stream's own LAN or imm session, as in the Philips app, instead of opening a WebRTC session through the cloud. Needs the bridge 2026.12.0 or later (an older bridge ignores it); see Two-way audio over the LAN in the README.",
           "talkback": "Turn this on to talk to the room, from Home Assistant 2026.11 (Labs preview, HTTPS and WebRTC) or another client that sends audio on the stream. With the add-on's Talkback mode set to on_demand, its default, the monitor is asked for two-way audio only while someone talks; with session, and by default when you run the bridge yourself without the add-on, every stream asks for it, which makes the monitor stop a playing lullaby and restart it from the beginning when you close the stream.",
-          "lan_streaming": "Stream over the local network when the monitor allows it. Turn it off if your stream stopped working after updating."
+          "lan_streaming": "Stream over the local network when the monitor allows it. Turn it off if your stream stopped working after updating.",
+          "aac_audio": "Home Assistant asks the bridge for an AAC copy of the sound, which its own player (HLS) needs to play sound; other players, such as Frigate, get the streams as before. Needs the bridge 2026.12.0 or later (an older bridge ignores it); see \"Sound in Home Assistant's own player (AAC)\" in the README.",
+          "rtsp_auth": "The bridge asks every RTSP client for a password, which Home Assistant makes and puts in the camera's stream URL. Needs the bridge 2026.12.0 or later (an older bridge ignores it); see \"Who can reach the RTSP stream\" in the README.",
+          "cloud_fallback": "What a stream uses when it does not go over LAN streaming: WebRTC, the default, may send the video over the internet through Tuya's STUN and TURN servers; WebRTC over the LAN only keeps it on your network and connects only when the bridge and the camera share that network; None streams over the LAN only, without two-way audio and with no cloud contact from the bridge (the integration itself still uses the cloud). Needs the bridge 2026.12.0 or later (an older bridge ignores it); see Cloud fallback in the README.",
+          "snapshot_interval": "By default, every camera picture (a dashboard card, camera.snapshot) is pulled through the bridge, and each pull can start the monitor's stream for about half a minute (when none runs on the bridge), which can pause a playing lullaby. Set a number of minutes, such as 10, to pull a picture at most that often and show the last one in between: fewer stream starts, but a picture can be up to that old. With a number set, the picture comes from Home Assistant's stream while one runs. 0 (the default) pulls a new picture for every request."
         }
+      }
+    },
+    "error": {
+      "no_cloud_needs_lan": "Cloud fallback \"None\" streams over the LAN only: turn LAN streaming on, or pick another cloud fallback.",
+      "no_cloud_no_talkback": "Cloud fallback \"None\" has no two-way audio, which needs a cloud session: turn two-way audio off, or pick another cloud fallback."
+    }
+  },
+  "issues": {
+    "rtsp_password_not_enforced": {
+      "title": "The bridge does not ask for the RTSP password",
+      "description": "\"Password on the RTSP streams\" is on, but the bridge at {bridge} answers an RTSP request without the password instead of refusing it, so anyone who can reach its port can still watch and hear the camera. A bridge older than {version} ignores the password: update the bridge add-on, or your bridge image, to {version} or later. If it is up to date, restart it so it reads the new bridge config. This issue goes away by itself within half an hour once the bridge asks for the password. Reloading the integration clears it at once; it comes back about a minute later if the bridge still does not ask."
+    }
+  },
+  "selector": {
+    "cloud_fallback": {
+      "options": {
+        "webrtc": "WebRTC (default)",
+        "webrtc_lan": "WebRTC over the LAN only",
+        "none": "None (LAN only)"
       }
     }
   },
@@ -102,6 +131,15 @@
           "settling": "Settling"
         }
       },
+      "stream_path": {
+        "name": "Stream path",
+        "state": {
+          "local": "Local",
+          "imm": "imm (cloud signalling)",
+          "webrtc": "WebRTC",
+          "idle": "Idle"
+        }
+      },
       "device_errors": {
         "name": "Device errors"
       },
@@ -119,6 +157,12 @@
       },
       "night_awake": {
         "name": "Awake (night)"
+      },
+      "lullaby_time_left": {
+        "name": "Lullaby time left"
+      },
+      "night_light_time_left": {
+        "name": "Night light time left"
       }
     },
     "binary_sensor": {
@@ -146,10 +190,10 @@
         "name": "Night Light"
       },
       "motion_alert": {
-        "name": "Motion Alert"
+        "name": "Detect motion"
       },
       "sound_alert": {
-        "name": "Sound Alert"
+        "name": "Detect sound"
       },
       "privacy_mode": {
         "name": "Privacy Mode"
@@ -161,7 +205,10 @@
         "name": "Awake Alert"
       },
       "cry_alert": {
-        "name": "Cry Alert"
+        "name": "Detect crying"
+      },
+      "temp_alert": {
+        "name": "Temperature alert"
       }
     },
     "number": {
@@ -173,11 +220,20 @@
       },
       "awake_alert_delay": {
         "name": "Awake Alert Delay"
+      },
+      "temp_high_threshold": {
+        "name": "Temperature alert upper limit"
+      },
+      "temp_low_threshold": {
+        "name": "Temperature alert lower limit"
       }
     },
     "select": {
       "lullaby_track": {
         "name": "Lullaby Track"
+      },
+      "lullaby_recording": {
+        "name": "Lullaby Recording"
       },
       "play_mode": {
         "name": "Play Mode"
@@ -187,6 +243,22 @@
       },
       "night_light_timer": {
         "name": "Night Light Timer"
+      },
+      "motion_sensitivity": {
+        "name": "Motion sensitivity",
+        "state": {
+          "low": "Low",
+          "medium": "Medium",
+          "high": "High"
+        }
+      },
+      "sound_sensitivity": {
+        "name": "Sound sensitivity",
+        "state": {
+          "low": "Low",
+          "medium": "Medium",
+          "high": "High"
+        }
       }
     },
     "button": {
@@ -228,6 +300,42 @@
         "end_date": {
           "name": "End date",
           "description": "Last day, included. Today when left out."
+        }
+      }
+    },
+    "upload_lullaby": {
+      "name": "Upload lullaby",
+      "description": "Stores an audio file as one of the camera's two custom lullabies, the slots the Philips app fills by recording. It then appears in the lullaby select.",
+      "fields": {
+        "device_id": {
+          "name": "Camera",
+          "description": "The baby monitor to upload to."
+        },
+        "file": {
+          "name": "File",
+          "description": "Absolute path of an audio file Home Assistant may read, such as one under /media. Any format ffmpeg reads."
+        },
+        "name": {
+          "name": "Name",
+          "description": "Name shown in the lullaby select. Defaults to the file name."
+        },
+        "max_duration": {
+          "name": "Maximum duration",
+          "description": "Longer audio is cut at this point. The app records at most 90 seconds; longer recordings are untested."
+        }
+      }
+    },
+    "delete_lullaby": {
+      "name": "Delete lullaby",
+      "description": "Deletes one of the camera's custom lullabies to free its slot. Presets cannot be deleted.",
+      "fields": {
+        "device_id": {
+          "name": "Camera",
+          "description": "The baby monitor holding the recording."
+        },
+        "recording": {
+          "name": "Recording",
+          "description": "Name of the recording as the lullaby select shows it, or its id."
         }
       }
     }

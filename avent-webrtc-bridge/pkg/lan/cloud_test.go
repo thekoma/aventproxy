@@ -125,14 +125,14 @@ func startFakeMonitor(t *testing.T) *fakeMonitor {
 
 func (m *fakeMonitor) addr() *net.UDPAddr { return m.sock.LocalAddr().(*net.UDPAddr) }
 
-func (m *fakeMonitor) run() {
-	local := iceCreds{Ufrag: "mntr", Pwd: monitorPwd}
+// acceptICE answers the client's first binding request on sock and returns
+// the client's address, or nil when the socket closed first.
+func acceptICE(sock *net.UDPConn) *net.UDPAddr {
 	buf := make([]byte, 2048)
-	var client *net.UDPAddr
-	for client == nil {
-		n, from, err := m.sock.ReadFromUDP(buf)
+	for {
+		n, from, err := sock.ReadFromUDP(buf)
 		if err != nil {
-			return
+			return nil
 		}
 		msg := &stun.Message{Raw: append([]byte{}, buf[:n]...)}
 		if !isSTUN(buf[:n]) || msg.Decode() != nil || msg.Type.Class != stun.ClassRequest {
@@ -143,10 +143,19 @@ func (m *fakeMonitor) run() {
 		resp, err := stun.Build(stun.BindingSuccess, stun.NewTransactionIDSetter(msg.TransactionID),
 			&stun.XORMappedAddress{IP: from.IP, Port: from.Port}, stun.Fingerprint)
 		if err != nil {
-			return
+			return nil
 		}
-		_, _ = m.sock.WriteToUDP(resp.Raw, from)
-		client = from
+		_, _ = sock.WriteToUDP(resp.Raw, from)
+		return from
+	}
+}
+
+func (m *fakeMonitor) run() {
+	local := iceCreds{Ufrag: "mntr", Pwd: monitorPwd}
+	buf := make([]byte, 2048)
+	client := acceptICE(m.sock)
+	if client == nil {
+		return
 	}
 	router := newPacketRouter(m.sock, client, testKey, local)
 	control, err := newKCP(router, convControl, client)

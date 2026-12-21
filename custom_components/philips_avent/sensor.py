@@ -1,8 +1,14 @@
 """Sensor entities for Philips Avent Baby Monitor."""
 from __future__ import annotations
 
-from datetime import UTC, datetime
+import asyncio
+import logging
+import time
+from datetime import UTC, datetime, timedelta
+from functools import partial
+from typing import Any
 
+import aiohttp
 from homeassistant.components.sensor import (
     SensorDeviceClass,
     SensorEntity,
@@ -15,22 +21,48 @@ from homeassistant.const import (
     UnitOfTemperature,
     UnitOfTime,
 )
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.helpers.event import async_track_time_interval
+from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
+from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator, UpdateFailed
 
 from . import senseiq
+from .bridge_status import (
+    STATUS_POLL_SECONDS,
+    STATUS_TIMEOUT,
+    STREAM_PATH_UNIQUE_ID_SUFFIX,
+    STREAM_PATHS,
+    parse_status,
+    status_url,
+)
 from .const import (
+    CONF_BRIDGE_HOST,
+    CONF_BRIDGE_PORT,
+    DEFAULT_BRIDGE_HOST,
+    DEFAULT_BRIDGE_PORT,
     DOMAIN,
     DPS_DEVICE_ERRORS,
+    DPS_LIGHT_REMAINING,
+    DPS_LIGHT_TIMER_SWITCH,
+    DPS_LULLABY_REMAINING,
+    DPS_LULLABY_TIMER_SWITCH,
     DPS_SENSEIQ_STATUS,
     DPS_SLEEP_SESSION,
     DPS_TEMPERATURE,
+    Countdown,
+    active_status_token,
+    lullaby_paused,
+    lullaby_running,
+    night_light_running,
 )
 from .coordinator import PhilipsAventCoordinator
 from .entity import add_entities_when_ready, build_device_info, dps_present
 
+_LOGGER = logging.getLogger(__name__)
+
 SLEEP_STAGE_OPTIONS = list(senseiq.SLEEP_STAGES)
+STREAM_PATH_OPTIONS = list(STREAM_PATHS)
 
 
 async def async_setup_entry(
@@ -39,12 +71,30 @@ async def async_setup_entry(
     data = hass.data[DOMAIN][entry.entry_id]
     entities = []
 
+    status = BridgeStatusCoordinator(
+        hass,
+        data["session"],
+        status_url(
+            # An empty host is localhost, as build_rtsp_url makes it for the camera.
+            entry.options.get(CONF_BRIDGE_HOST) or DEFAULT_BRIDGE_HOST,
+            entry.options.get(CONF_BRIDGE_PORT, DEFAULT_BRIDGE_PORT),
+        ),
+        token=active_status_token(entry.options),
+    )
     for cam_id, coordinator in data["coordinators"].items():
         entities.append(AventTemperatureSensor(coordinator, cam_id))
+        entities.append(AventStreamPathSensor(status, coordinator, cam_id))
         entities.append(AventWifiSignalSensor(coordinator, cam_id))
         add_entities_when_ready(
             coordinator, async_add_entities, _senseiq_sensors(coordinator, cam_id), entry.async_on_unload
         )
+        add_entities_when_ready(coordinator, async_add_entities, [
+            # Either data point will do: the time left may be missing from
+            # what the monitor has reported so far, the timer's switch is
+            # always reported.
+            (_any_present(DPS_LULLABY_REMAINING, DPS_LULLABY_TIMER_SWITCH), partial(_time_left, coordinator, cam_id, DPS_LULLABY_REMAINING, "lullaby_time_left", "mdi:timer-music-outline", lullaby_running, lullaby_paused)),
+            (_any_present(DPS_LIGHT_REMAINING, DPS_LIGHT_TIMER_SWITCH), partial(_time_left, coordinator, cam_id, DPS_LIGHT_REMAINING, "night_light_time_left", "mdi:timer-outline", night_light_running)),
+        ], entry.async_on_unload)
 
     async_add_entities(entities)
 
@@ -153,8 +203,11 @@ class _SenseIQEntity(CoordinatorEntity, SensorEntity):
             (self.coordinator.data or {}).get(DPS_SLEEP_SESSION)
         )
 
-    def _session_active(self) -> bool:
-        return senseiq.is_session_active(self._session())
+    def _session_active(self, session: dict | None) -> bool:
+        """Whether DPS 4 is a running session, kept up while the baby stays in bed."""
+        return senseiq.is_session_active(
+            session, in_bed_since=self.coordinator.baby_in_bed_since
+        )
 
 
 class AventBreathingSensor(_SenseIQEntity):
@@ -204,7 +257,7 @@ class AventSenseIQStateSensor(_SenseIQEntity):
         end = senseiq.session_end_timestamp(session)
 
         attrs = {
-            "session_active": senseiq.is_session_active(session),
+            "session_active": self._session_active(session),
         }
 
         if session:
@@ -229,7 +282,7 @@ class AventSleepStartSensor(_SenseIQEntity):
     @property
     def native_value(self) -> datetime | None:
         session = self._session()
-        if not session or not senseiq.is_session_active(session):
+        if not session or not self._session_active(session):
             return None
 
         start = session.get("start")
@@ -241,7 +294,7 @@ class AventSleepStartSensor(_SenseIQEntity):
     @property
     def extra_state_attributes(self) -> dict:
         session = self._session()
-        return {"session_active": senseiq.is_session_active(session)}
+        return {"session_active": self._session_active(session)}
 
 
 class AventSleepDurationSensor(_SenseIQEntity):
@@ -260,7 +313,7 @@ class AventSleepDurationSensor(_SenseIQEntity):
     @property
     def native_value(self) -> int | None:
         session = self._session()
-        if not session or not senseiq.is_session_active(session):
+        if not session or not self._session_active(session):
             return None
         return session.get("duration_seconds")
 
@@ -270,7 +323,7 @@ class AventSleepDurationSensor(_SenseIQEntity):
         if not session:
             return None
 
-        active = senseiq.is_session_active(session)
+        active = self._session_active(session)
         totals = session.get("totals_seconds") or {}
 
         return {
@@ -297,7 +350,7 @@ class AventSleepStageSensor(_SenseIQEntity):
     @property
     def native_value(self) -> str | None:
         session = self._session()
-        if not session or not senseiq.is_session_active(session):
+        if not session or not self._session_active(session):
             return None
         return session.get("current_stage")
 
@@ -307,7 +360,7 @@ class AventSleepStageSensor(_SenseIQEntity):
         if not session:
             return None
 
-        active = senseiq.is_session_active(session)
+        active = self._session_active(session)
         return {
             "session_active": active,
             "current_stage_seconds": (
@@ -432,4 +485,164 @@ class AventNightSleepSensor(AventNightDurationSensor):
             "in_bed_from": _dt(day.get("start")),
             "in_bed_to": _dt(day.get("end")),
             "session_count": day.get("session_count"),
+        }
+
+
+def _any_present(*dps_ids: str):
+    """A readiness check for add_entities_when_ready: one of the data points exists."""
+    return lambda dps: any(dps_id in dps for dps_id in dps_ids)
+
+
+def _time_left(coordinator: PhilipsAventCoordinator, cam_id: str, dps_id: str, key: str, icon: str, running, paused=None) -> list:
+    return [AventTimeLeftSensor(coordinator, cam_id, dps_id, key, icon, running, paused)]
+
+
+COUNTDOWN_TICK = timedelta(seconds=30)
+
+
+class _CountdownData(ExtraStoredData):
+    """A countdown's length and end, kept across restarts."""
+
+    def __init__(self, length: int | None, ends_at: float | None):
+        self.length = length
+        self.ends_at = ends_at
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"length": self.length, "ends_at": self.ends_at}
+
+
+class AventTimeLeftSensor(CoordinatorEntity, RestoreEntity, SensorEntity):
+    """Time left on the lullaby or night light timer; 0 while it is not running.
+
+    Counted down here (const.Countdown): the monitor reports only the length
+    the timer was set to, and 0 when it ends. The state moves every 30 s while
+    a timer runs; `ends_at` says when it will end.
+    """
+
+    _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.DURATION
+    _attr_native_unit_of_measurement = UnitOfTime.SECONDS
+    _attr_suggested_unit_of_measurement = UnitOfTime.MINUTES
+    _attr_suggested_display_precision = 0
+
+    def __init__(self, coordinator: PhilipsAventCoordinator, cam_id: str, dps_id: str, key: str, icon: str, running, paused=None):
+        super().__init__(coordinator)
+        self._dps_id = dps_id
+        # Whether the lullaby plays or the light is on (const.lullaby_running,
+        # const.night_light_running): a run starts and ends the countdown.
+        self._running = running
+        # Whether it stands paused (const.lullaby_paused): a pause keeps the end.
+        self._paused = paused or (lambda dps: False)
+        self._attr_translation_key = key
+        self._attr_icon = icon
+        self._attr_unique_id = f"{cam_id}_{key}"
+        self._attr_device_info = build_device_info(coordinator, cam_id)
+        self._countdown = Countdown()
+
+    def _raw(self):
+        return (self.coordinator.data or {}).get(self._dps_id)
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        last = await self.async_get_last_extra_data()
+        if last is not None:
+            self._countdown = Countdown.restored(last.as_dict(), time.time())
+        self._countdown.seen(self._raw(), time.time(), self._running(self.coordinator.data), self._paused(self.coordinator.data))
+        self.async_on_remove(async_track_time_interval(self.hass, self._tick, COUNTDOWN_TICK))
+
+    @callback
+    def _tick(self, _now) -> None:
+        if self._countdown.ends_at is not None:
+            self.async_write_ha_state()
+
+    @callback
+    def _handle_coordinator_update(self) -> None:
+        self._countdown.seen(self._raw(), time.time(), self._running(self.coordinator.data), self._paused(self.coordinator.data))
+        super()._handle_coordinator_update()
+
+    @property
+    def native_value(self) -> int | None:
+        return self._countdown.left(time.time())
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any] | None:
+        ends_at = self._countdown.ends_at
+        return {"ends_at": datetime.fromtimestamp(ends_at, UTC).isoformat()} if ends_at else None
+
+    @property
+    def extra_restore_state_data(self) -> _CountdownData:
+        return _CountdownData(self._countdown.length, self._countdown.ends_at)
+class BridgeStatusCoordinator(DataUpdateCoordinator):
+    """Polls the bridge's /status (bridge_status.py) for the Stream path sensors.
+
+    One per entry. It polls only while a Stream path sensor is enabled (they
+    are off by default), and a bridge that does not answer (an older one, or
+    one restarting) makes only those sensors unavailable.
+    """
+
+    def __init__(
+        self, hass: HomeAssistant, session: aiohttp.ClientSession, url: str, *, token: str | None = None
+    ) -> None:
+        super().__init__(
+            hass, _LOGGER, name="Philips Avent bridge status", update_interval=timedelta(seconds=STATUS_POLL_SECONDS)
+        )
+        self._session = session
+        self._url = url
+        # The bridge's /status asks for it while the RTSP streams have a password.
+        self._headers = {"Authorization": f"Bearer {token}"} if token else None
+
+    async def _async_update_data(self) -> dict[str, dict]:
+        try:
+            async with asyncio.timeout(STATUS_TIMEOUT):
+                async with self._session.get(self._url, headers=self._headers) as response:
+                    response.raise_for_status()
+                    document = await response.json(content_type=None)
+        except (aiohttp.ClientError, TimeoutError, ValueError) as err:
+            raise UpdateFailed(f"bridge status at {self._url} unreachable: {err}") from err
+        return parse_status(document)
+
+
+class AventStreamPathSensor(CoordinatorEntity, SensorEntity):
+    """The path the bridge streams this camera over now: local, imm, WebRTC or idle.
+
+    From the bridge's /status, polled every 30 s while the sensor is enabled.
+    The attributes say since when, and the last time the bridge left the LAN
+    path (or did not try it) and why. Unavailable while the bridge does not
+    answer.
+    """
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "stream_path"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = STREAM_PATH_OPTIONS
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_entity_registry_enabled_default = False
+    _attr_icon = "mdi:video-wireless-outline"
+
+    def __init__(self, status: BridgeStatusCoordinator, coordinator: PhilipsAventCoordinator, cam_id: str):
+        super().__init__(status)
+        self._cam_id = cam_id
+        self._attr_unique_id = f"{cam_id}{STREAM_PATH_UNIQUE_ID_SUFFIX}"
+        self._attr_device_info = build_device_info(coordinator, cam_id)
+
+    async def async_added_to_hass(self) -> None:
+        await super().async_added_to_hass()
+        # The first poll at once rather than an interval after the sensor is enabled.
+        await self.coordinator.async_request_refresh()
+
+    @property
+    def _camera(self) -> dict:
+        return (self.coordinator.data or {}).get(self._cam_id) or {}
+
+    @property
+    def native_value(self) -> str | None:
+        return self._camera.get("path")
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        camera = self._camera
+        return {
+            "since": camera.get("since"),
+            "last_fallback": camera.get("last_fallback"),
+            "last_fallback_at": camera.get("last_fallback_at"),
         }

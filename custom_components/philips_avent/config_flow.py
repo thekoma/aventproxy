@@ -10,26 +10,44 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_COUNTRY, CONF_EMAIL, CONF_PASSWORD
 from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
-from homeassistant.helpers.selector import CountrySelector, CountrySelectorConfig
+from homeassistant.helpers.selector import (
+    CountrySelector,
+    CountrySelectorConfig,
+    SelectSelector,
+    SelectSelectorConfig,
+)
 
 from .api import PhilipsAventAPI, TuyaAPIError, classify_login_error
 from .const import (
+    CLOUD_FALLBACK_OPTIONS,
+    CONF_AAC_AUDIO,
     CONF_API_HOST,
     CONF_BRIDGE_HOST,
     CONF_BRIDGE_PORT,
+    CONF_CLOUD_FALLBACK,
     CONF_COUNTRY_CODE,
     CONF_DEVICE_ID,
     CONF_ECODE,
     CONF_LAN_STREAMING,
+    CONF_LAN_TALK,
     CONF_PARTNER,
+    CONF_RTSP_AUTH,
     CONF_SID,
+    CONF_SNAPSHOT_INTERVAL,
     CONF_TALKBACK,
     CONF_UID,
+    DEFAULT_AAC_AUDIO,
     DEFAULT_BRIDGE_HOST,
     DEFAULT_BRIDGE_PORT,
+    DEFAULT_CLOUD_FALLBACK,
     DEFAULT_LAN_STREAMING,
+    DEFAULT_LAN_TALK,
+    DEFAULT_RTSP_AUTH,
+    DEFAULT_SNAPSHOT_INTERVAL,
     DEFAULT_TALKBACK,
     DOMAIN,
+    options_error,
+    rtsp_auth_options,
 )
 from .payload import strip_stored_password
 from .region import (
@@ -405,8 +423,13 @@ class PhilipsAventOptionsFlowHandler(config_entries.OptionsFlow):
 
     async def async_step_init(self, user_input: dict[str, Any] | None = None):
         """Manage the options."""
+        errors = {}
         if user_input is not None:
-            return self.async_create_entry(title="", data=user_input)
+            if not (error := options_error(user_input)):
+                return self.async_create_entry(
+                    title="", data=rtsp_auth_options(user_input, self.config_entry.options)
+                )
+            errors["base"] = error
 
         current_port = self.config_entry.options.get(
             CONF_BRIDGE_PORT, DEFAULT_BRIDGE_PORT
@@ -417,20 +440,40 @@ class PhilipsAventOptionsFlowHandler(config_entries.OptionsFlow):
         current_talkback = self.config_entry.options.get(
             CONF_TALKBACK, DEFAULT_TALKBACK
         )
+        current_lan_talk = self.config_entry.options.get(CONF_LAN_TALK, DEFAULT_LAN_TALK)
         current_lan_streaming = self.config_entry.options.get(
             CONF_LAN_STREAMING, DEFAULT_LAN_STREAMING
         )
+        current_snapshot_interval = self.config_entry.options.get(
+            CONF_SNAPSHOT_INTERVAL, DEFAULT_SNAPSHOT_INTERVAL
+        )
+        current_cloud_fallback = self.config_entry.options.get(
+            CONF_CLOUD_FALLBACK, DEFAULT_CLOUD_FALLBACK
+        )
+        current_rtsp_auth = self.config_entry.options.get(CONF_RTSP_AUTH, DEFAULT_RTSP_AUTH)
+        current_aac_audio = self.config_entry.options.get(CONF_AAC_AUDIO, DEFAULT_AAC_AUDIO)
 
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema(
+            # A refused form comes back with what the user entered, not the saved options.
+            data_schema=self.add_suggested_values_to_schema(vol.Schema(
                 {
                     vol.Optional(CONF_BRIDGE_HOST, default=current_host): str,
                     vol.Optional(CONF_BRIDGE_PORT, default=current_port): vol.All(
                         int, vol.Range(min=1024, max=65535)
                     ),
                     vol.Optional(CONF_TALKBACK, default=current_talkback): bool,
+                    vol.Optional(CONF_LAN_TALK, default=current_lan_talk): bool,
                     vol.Optional(CONF_LAN_STREAMING, default=current_lan_streaming): bool,
+                    vol.Optional(CONF_SNAPSHOT_INTERVAL, default=current_snapshot_interval): vol.All(
+                        int, vol.Range(min=0, max=1440)
+                    ),
+                    vol.Optional(CONF_CLOUD_FALLBACK, default=current_cloud_fallback): SelectSelector(
+                        SelectSelectorConfig(options=CLOUD_FALLBACK_OPTIONS, translation_key=CONF_CLOUD_FALLBACK)
+                    ),
+                    vol.Optional(CONF_RTSP_AUTH, default=current_rtsp_auth): bool,
+                    vol.Optional(CONF_AAC_AUDIO, default=current_aac_audio): bool,
                 }
-            ),
+            ), user_input),
+            errors=errors,
         )

@@ -18,6 +18,7 @@ import (
 	"avent-webrtc-bridge/pkg/storage"
 	"avent-webrtc-bridge/pkg/tuya"
 	"avent-webrtc-bridge/pkg/utils"
+	"avent-webrtc-bridge/pkg/webrtc"
 )
 
 // BridgeConfig is the JSON shape written by the HA integration
@@ -32,11 +33,33 @@ type BridgeConfig struct {
 	PackageName string `json:"package_name"`
 	APIHost     string `json:"api_host"`
 	Talkback    bool   `json:"talkback"`
+	// LanTalk lets a talk on demand use the stream's own LAN or imm session
+	// (rtsp.RTSPServer.LANTalk). Absent means off.
+	LanTalk bool `json:"lan_talk"`
 	// UID is the Tuya account id, needed for LAN sessions and cloud-free starts.
 	UID string `json:"uid"`
 	// LanStreaming is a pointer so an absent field means enabled.
 	LanStreaming *bool `json:"lan_streaming"`
-	BridgePort   int   `json:"bridge_port"`
+	// CloudFallback is what a stream uses when it does not take the LAN path:
+	// webrtc (also when absent, as the integration writes it only otherwise),
+	// webrtc_lan, which keeps WebRTC media on the local network (no STUN/TURN,
+	// only the cameras' LAN host candidates), or none: the LAN only, no
+	// talkback, and no cloud contact from the bridge. An unknown value (a
+	// newer integration's, or a typo) gets a warning and acts as webrtc_lan,
+	// which keeps WebRTC on the LAN but, unlike none, still gives a camera
+	// that cannot take the LAN path a stream.
+	CloudFallback string `json:"cloud_fallback"`
+	BridgePort    int    `json:"bridge_port"`
+	// StatusPort serves the read-only /status for the integration's Stream
+	// path sensor; absent or 0 leaves it off.
+	StatusPort int `json:"status_port"`
+	// RTSPPassword makes every RTSP request authenticate (Digest, user
+	// rtsp.RTSPUser), and StatusToken guards /status; the integration generates
+	// both and sends them only with its "Password on the RTSP streams" option
+	// on, the token only with StatusPort. Absent: neither asks for anything,
+	// as before.
+	RTSPPassword string `json:"rtsp_password,omitempty"`
+	StatusToken  string `json:"status_token,omitempty"`
 	// RTSPBind is optional: the --bind flag wins when it is given.
 	RTSPBind string   `json:"rtsp_bind_address"`
 	Cameras  []Camera `json:"cameras"`
@@ -65,6 +88,41 @@ func lanTargets(cams []Camera) map[string]rtsp.LANTarget {
 	for _, c := range cams {
 		if c.LocalKey != "" && c.P2PPassword != "" {
 			out[c.ID] = rtsp.LANTarget{LocalKey: c.LocalKey, Password: c.P2PPassword, IP: c.LanIP, Protocol: c.LanProtocol}
+		}
+	}
+	return out
+}
+
+// configureServer copies the bridge config's settings that need no flags or
+// cloud client onto the server.
+func configureServer(server *rtsp.RTSPServer, cfg BridgeConfig) {
+	server.RTSPPassword = cfg.RTSPPassword
+	server.StatusToken = cfg.StatusToken
+	fallback, err := rtsp.ParseCloudFallback(cfg.CloudFallback)
+	if err != nil {
+		core.Logger.Warn().Msgf("%v; using %s, which keeps WebRTC on the LAN", err, rtsp.CloudFallbackWebRTCLAN)
+		fallback = rtsp.CloudFallbackWebRTCLAN
+	}
+	server.CloudFallback = fallback
+	server.Talkback = cfg.Talkback && fallback != rtsp.CloudFallbackNone // talkback rides a cloud session
+	server.CameraLANHosts = cameraLANHosts(cfg.Cameras)
+	if fallback == rtsp.CloudFallbackWebRTCLAN {
+		for _, c := range cfg.Cameras {
+			if problem := webrtc.LANIPProblem(c.LanIP); c.LanIP != "" && problem != "" {
+				core.Logger.Warn().Msgf("LAN-only WebRTC for %s: its lan_ip is %s, so no candidate is rewritten onto it",
+					c.Name, problem)
+			}
+		}
+	}
+}
+
+// cameraLANHosts is each camera's LAN address for its LAN-only WebRTC
+// streams: also for a camera without LAN credentials.
+func cameraLANHosts(cams []Camera) map[string]string {
+	out := make(map[string]string)
+	for _, c := range cams {
+		if c.LanIP != "" {
+			out[c.ID] = c.LanIP
 		}
 	}
 	return out
@@ -132,6 +190,61 @@ func lanUID(cfgUID, cloudUID string) (uid string, differ bool) {
 		return cloudUID, false
 	}
 	return cfgUID, cloudUID != "" && cloudUID != cfgUID
+}
+
+// errNoCloud stands for the cloud check with the cloud fallback none, which
+// never asks the cloud.
+var errNoCloud = errors.New("the cloud fallback is none")
+
+// noCloudUser is the add-on user a start with the cloud fallback none serves
+// the cameras under, without asking the cloud: this account's stored user
+// (cloudFallbackUser), or else one saved under the integration's uid, which
+// the next start that reaches the cloud removes again (uidUserEmail).
+func noCloudUser(sm *storage.StorageManager, cfgUID string, targets map[string]rtsp.LANTarget) (*storage.UserSession, error) {
+	stored, err := sm.ListUsers()
+	if err != nil {
+		core.Logger.Warn().Msgf("Could not read the stored users: %v", err)
+	}
+	registry, err := sm.GetAllCameras()
+	if err != nil {
+		core.Logger.Warn().Msgf("Could not read the camera registry: %v", err)
+	}
+	if u, err := cloudFallbackUser(errNoCloud, cfgUID, targets, stored, registry); err == nil {
+		return u, nil
+	}
+	if cfgUID == "" {
+		return nil, errors.New("the cloud fallback none needs the account's uid in the bridge config")
+	}
+	data := &tuya.SessionData{LoginResult: &tuya.LoginResult{Uid: cfgUID}, Region: "addon"}
+	if err := sm.SaveUser("addon", uidUserEmail(cfgUID), data); err != nil {
+		return nil, fmt.Errorf("save the add-on user: %w", err)
+	}
+	u, err := sm.GetUser("addon", uidUserEmail(cfgUID))
+	if err != nil || u == nil {
+		return nil, fmt.Errorf("read the add-on user back: %v", err)
+	}
+	return u, nil
+}
+
+// removeUIDUser removes the user a start with the cloud fallback none saved
+// under the uid, once the cloud has answered: its cameras would be listed a
+// second time. Without such a user it changes nothing on disk.
+func removeUIDUser(sm *storage.StorageManager, cfgUID string) {
+	if cfgUID == "" {
+		return
+	}
+	if u, err := sm.GetUser("addon", uidUserEmail(cfgUID)); err != nil || u == nil {
+		return
+	}
+	if err := sm.RemoveUser("addon", uidUserEmail(cfgUID)); err != nil {
+		core.Logger.Warn().Msgf("Could not remove the uid user: %v", err)
+	}
+}
+
+// uidUserEmail names the user noCloudUser saves when no other is stored. It is
+// not an address, so it can never be the cloud's own user's.
+func uidUserEmail(uid string) string {
+	return "uid-" + uid
 }
 
 // verifyCloud checks API access and fetches the user.
@@ -209,8 +322,9 @@ func assignPaths(cams []Camera) []CameraWithPath {
 	return out
 }
 
-// DefaultBind keeps the unauthenticated RTSP server off the LAN. Home Assistant
-// runs on the host network next to the add-on, so loopback is enough for it.
+// DefaultBind keeps the RTSP server off the LAN, which matters most without
+// rtsp_password, when it has no authentication. Home Assistant runs on the
+// host network next to the add-on, so loopback is enough for it.
 const DefaultBind = "localhost"
 
 // resolveBind picks the bind address: an explicit --bind flag, then the
@@ -272,8 +386,8 @@ Example:
 	}
 	cmd.Flags().String("config", "", "Path to the bridge config JSON written by the HA integration")
 	cmd.Flags().String("bind", DefaultBind, "Interfaces the RTSP server listens on: localhost (127.0.0.1 and ::1), "+
-		"an address or comma-separated list, or 0.0.0.0 for every interface. The server has no authentication, "+
-		"so open it to the network only when another machine must reach it")
+		"an address or comma-separated list, or 0.0.0.0 for every interface. Without rtsp_password in the config "+
+		"the server has no authentication, so open it to the network only when another machine must reach it")
 	// Issue #72 experiment knobs, set from the Dev card's options by supervise.
 	// Speaker-off stays off elsewhere until a tester confirms it.
 	cmd.Flags().Bool("speaker-off", false, "Ask the monitor to keep its speaker closed once a cloud session "+
@@ -355,9 +469,18 @@ func runAddon(cmd *cobra.Command, args []string) error {
 	core.Logger.Info().Msgf("Tuya API host: %s", apiHost)
 	targets := lanTargets(cfg.Cameras)
 
+	// With the cloud fallback none the bridge makes no cloud contact at all,
+	// this check included.
+	noCloud := cfg.CloudFallback == rtsp.CloudFallbackNone
 	var userKey string
-	userInfo, err := verifyCloud(client)
-	if err != nil {
+	if noCloud {
+		u, err := noCloudUser(storageManager, cfg.UID, targets)
+		if err != nil {
+			return err
+		}
+		userKey = u.UserKey
+		client.UID = cfg.UID
+	} else if userInfo, err := verifyCloud(client); err != nil {
 		stored, lerr := storageManager.ListUsers()
 		if lerr != nil {
 			core.Logger.Warn().Msgf("Could not read the stored users: %v", lerr)
@@ -397,6 +520,7 @@ func runAddon(cmd *cobra.Command, args []string) error {
 		if err := storageManager.SaveUser("addon", userInfo.Email, user.SessionData); err != nil {
 			core.Logger.Warn().Msgf("Could not save user session: %v", err)
 		}
+		removeUIDUser(storageManager, cfg.UID)
 	}
 
 	camsWithPath := assignPaths(cfg.Cameras)
@@ -427,9 +551,26 @@ func runAddon(cmd *cobra.Command, args []string) error {
 
 	server := rtsp.NewRTSPServer(port, storageManager)
 	server.BindAddress = bind
-	server.MobileClient = client
-	server.Talkback = cfg.Talkback
+	// The status for Home Assistant's "Stream path" sensor (pkg/rtsp/status.go):
+	// the integration asks for it only while such a sensor is enabled.
+	server.StatusPort = cfg.StatusPort
+	if cfg.RTSPPassword != "" {
+		core.Logger.Info().Msgf("RTSP streams need a password (Digest, user %s)", rtsp.RTSPUser)
+	}
+	if !noCloud {
+		server.MobileClient = client
+	}
 	server.TalkbackMode = talkbackMode
+	configureServer(server, cfg)
+	// A client that asks for it with ?audio=aac (the integration's option for
+	// Home Assistant's HLS) gets an AAC copy of the audio; the others get the
+	// streams as before.
+	server.AACFFmpeg = rtsp.FindFFmpeg()
+	if server.AACFFmpeg == "" {
+		core.Logger.Info().Msg("No ffmpeg with AAC: a stream asked for with ?audio=aac carries G.711 audio only, which Home Assistant's HLS drops")
+	} else {
+		core.Logger.Info().Msg("A stream asked for with ?audio=aac carries an AAC copy of the audio for Home Assistant's HLS")
+	}
 	server.SpeakerOff = speakerOff
 	server.WebRTCAudio = webrtcAudio
 	server.CloudTransport = cloudTransport
@@ -440,11 +581,21 @@ func runAddon(cmd *cobra.Command, args []string) error {
 	}
 	server.UID = uid
 	server.LANTargets = targets
+	server.LANTalk = cfg.LanTalk
 	core.Logger.Info().Msgf("LAN streaming %t, %d cameras with LAN targets", server.LanStreaming, len(targets))
-	if cfg.Talkback && talkbackMode == rtsp.TalkbackOnDemand {
+	if server.CloudFallback == rtsp.CloudFallbackWebRTCLAN {
+		core.Logger.Info().Msg("Cloud fallback webrtc_lan: WebRTC is LAN-only, no STUN/TURN, only the cameras' LAN host candidates")
+	}
+	if noCloud { // no cloud session, so nothing about them
+		core.Logger.Info().Msg("Cloud fallback none: streams use the LAN only, the bridge makes no cloud contact (no account check, no MQTT), and talkback is off")
+	} else if cfg.Talkback && talkbackMode == rtsp.TalkbackOnDemand {
 		core.Logger.Info().Msg("Two-way audio on demand (experimental): camera sessions stay one-way, and a " +
 			"two-way session opens only while a client sends audio on the backchannel")
 		core.Logger.Info().Msgf("Cloud sessions: audio %s, speaker off %t", webrtcAudio, speakerOff)
+		if cfg.LanTalk {
+			core.Logger.Info().Msg("Talk over the stream's own session (experimental): a talk uses the stream's " +
+				"LAN or imm session when it has one, and a webrtc session of its own otherwise")
+		}
 	} else if cfg.Talkback {
 		core.Logger.Info().Msg("Two-way audio enabled: streams will ask the camera for talkback")
 		if webrtcAudio == rtsp.WebRTCAudioNone {
@@ -454,7 +605,7 @@ func runAddon(cmd *cobra.Command, args []string) error {
 	} else {
 		core.Logger.Info().Msgf("Cloud sessions: audio %s, speaker off %t", webrtcAudio, speakerOff)
 	}
-	if cloudTransport == rtsp.CloudTransportIMM {
+	if cloudTransport == rtsp.CloudTransportIMM && !noCloud {
 		core.Logger.Info().Msg("Cloud transport imm (experimental): streams that do not take the LAN try imm " +
 			"over cloud signalling first, and fall back to webrtc")
 	}

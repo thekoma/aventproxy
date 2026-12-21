@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -46,6 +47,12 @@ type RTSPServer struct {
 	MobileClient   *tuya.MobileSDKClient
 	mqttManager    *MQTTManager
 
+	// parameterSets are the SPS and PPS each stream (camera and resolution)
+	// sent last, which DESCRIBE announces before the next stream has sent
+	// any (paramsets.go).
+	parameterSets   map[string]parameterSets
+	parameterSetsMu sync.Mutex
+
 	// Talkback lets RTSP clients talk to the camera. Off by default; see
 	// WebRTCBridge.Talkback and issue #72.
 	Talkback bool
@@ -54,6 +61,12 @@ type RTSPServer struct {
 	// default, "" too) makes every camera session two-way, TalkbackOnDemand
 	// opens a two-way session only while a client talks (see talker).
 	TalkbackMode string
+
+	// LANTalk lets a talk on demand use the stream's own LAN or imm session
+	// instead of a webrtc session of its own, when that session can carry it
+	// (see lanTalkSession). Off by default: experimental (pkg/lan/talk.go
+	// says what was tried on a monitor).
+	LANTalk bool
 
 	// SpeakerOff asks the monitor to keep its speaker closed on every cloud
 	// session without talkback; see WebRTCBridge.SpeakerOff. Off by default
@@ -70,9 +83,21 @@ type RTSPServer struct {
 	// before the webrtc one (experimental, Dev card only; see tryIMM).
 	CloudTransport string
 
-	// BindAddress limits the interfaces the RTSP server listens on. The server
-	// has no authentication, so anyone who can reach the port can watch the
-	// camera. Accepted values (see bindHosts):
+	// RTSPPassword, when set, makes every RTSP request authenticate with
+	// Digest as RTSPUser (auth.go). Without it the server has no
+	// authentication, as before, and anyone who can reach the port can watch
+	// the camera. Set it before Start.
+	RTSPPassword string
+	auth         *digestAuth
+
+	// AACFFmpeg is the ffmpeg that adds an AAC copy of the audio (aac.go),
+	// for Home Assistant's HLS, to a connection that asks for it with
+	// ?audio=aac; "" offers it to none.
+	AACFFmpeg string
+
+	// BindAddress limits the interfaces the RTSP server listens on. Without
+	// RTSPPassword the server has no authentication, so anyone who can reach
+	// the port can watch the camera. Accepted values (see bindHosts):
 	//   - "" (default for library callers): all interfaces, the old behavior;
 	//   - "localhost": 127.0.0.1 and ::1 (the add-on default);
 	//   - one address or a comma-separated list, e.g. "127.0.0.1,192.168.1.10";
@@ -85,6 +110,23 @@ type RTSPServer struct {
 	LanStreaming bool
 	UID          string
 	LANTargets   map[string]LANTarget
+
+	// StatusPort serves /status (status.go) on the RTSP bind addresses; 0
+	// leaves it off. With StatusToken set, /status asks for it as a bearer
+	// token. Set both before Start.
+	StatusPort    int
+	StatusToken   string
+	status        statusBoard
+	statusServers []*http.Server
+
+	// CloudFallback is CloudFallbackWebRTC (the default, "" too),
+	// CloudFallbackWebRTCLAN, which keeps every WebRTC stream (the cloud
+	// fallback and talk on demand) on the local network (see
+	// WebRTCBridge.LANOnly), or CloudFallbackNone, the LAN only (see
+	// startLANOnly). CameraLANHosts holds each camera's LAN address for
+	// it, also for a camera without LAN credentials. Set both before Start.
+	CloudFallback  string
+	CameraLANHosts map[string]string
 
 	cooldownMutex sync.Mutex
 	lanCooldowns  map[string]time.Time // device id -> end of its LAN cool-down
@@ -170,7 +212,19 @@ type RTSPClient struct {
 	audioRTCPChannel     byte
 	backAudioRTPChannel  byte
 	backAudioRTCPChannel byte
-	setupCount           int
+	// Which tracks the client set up: a TCP client gets only those
+	// (RTPForwarder.AddTCPClientTracks).
+	videoSetUp, audioSetUp bool
+	// The AAC track (aac.go): aacAudio when the connection asked for it in
+	// its DESCRIBE (?audio=aac) and the server has ffmpeg, aacSetUp when it
+	// set the track up.
+	aacAudio      bool
+	aacSetUp      bool
+	aacRTPPort    int
+	aacRTPChannel byte
+	// unmatchedSetUp: a SETUP whose URL named no track (handleSetup).
+	unmatchedSetUp bool
+	setupCount     int
 
 	// attached is closed once the client has joined its stream, or was
 	// refused (see joinStream). Nil for a client that never joins one.
@@ -239,6 +293,7 @@ type CameraStream struct {
 	mediaTimer    *time.Timer                                // fails a cloud session that carries no media; see armMediaCheck
 	immFactory    func(*RTPForwarder) lanStreamer            // builds an imm source; nil means newIMMSource
 	talk          *talker                                    // the clients' backchannel audio with TalkbackOnDemand; nil otherwise
+	lanTalkFailed lanStreamer                                // the LAN or imm source a talk failed to start on; talks then use webrtc
 }
 
 // sessionTalkback says whether every camera session is asked for two-way audio.
@@ -324,9 +379,13 @@ func (s *RTSPServer) Start() error {
 	}
 
 	s.listeners = listeners
+	if s.RTSPPassword != "" {
+		s.auth = newDigestAuth(RTSPUser, s.RTSPPassword)
+	}
+	s.startStatus(hosts)
 	s.running = true
 
-	if s.MobileClient != nil {
+	if s.MobileClient != nil && !s.noCloud() {
 		s.mqttManager = NewMQTTManager(s.MobileClient)
 	}
 
@@ -366,6 +425,7 @@ func (s *RTSPServer) Stop() error {
 	for _, ln := range s.listeners {
 		ln.Close()
 	}
+	s.stopStatus()
 
 	// Close all client connections
 	for _, client := range s.clients {
@@ -477,15 +537,19 @@ func (s *RTSPServer) handleConnection(conn net.Conn) {
 
 	reader := bufio.NewReader(conn)
 
-	// Parse initial RTSP request. A client that connects and never sends
-	// one would otherwise hold this goroutine and its socket for good: it is
-	// not in the client map yet, so not even Stop closes it.
+	// The first authorized request picks the camera: nothing is looked up and
+	// no stream starts for a connection that has not proved the password. A
+	// client that connects and never sends one would otherwise hold this
+	// goroutine and its socket for good: it is not in the client map yet, so
+	// not even Stop closes it.
 	if err := conn.SetReadDeadline(time.Now().Add(time.Duration(requestReadTimeout.Load()))); err != nil {
 		return
 	}
-	request, err := s.parseRTSPRequestFromReader(reader)
+	request, err := s.firstAuthorizedRequest(conn, session, reader)
 	if err != nil {
-		core.Logger.Error().Err(err).Msg("Error parsing initial RTSP request")
+		if !errors.Is(err, errNoCredentials) {
+			core.Logger.Error().Err(err).Msg("Error parsing initial RTSP request")
+		}
 		return
 	}
 
@@ -509,6 +573,14 @@ func (s *RTSPServer) handleConnection(conn net.Conn) {
 		core.Logger.Error().Msgf("Camera not found for path %s", cameraPath)
 		sendRTSPResponse(conn, 404, "Not Found", nil, "")
 		return
+	}
+	if s.noCloud() {
+		probe := &CameraStream{camera: camera, resolution: streamResolution, server: s}
+		if ok, reason := probe.lanEligible(); !ok {
+			core.Logger.Info().Msgf("No stream for camera %s: %s, and the cloud fallback is none", camera.DeviceName, reason)
+			sendRTSPResponse(conn, 404, "Not Found", nil, "")
+			return
+		}
 	}
 
 	core.Logger.Info().Msgf("New RTSP connection for camera: %s (%s)", camera.DeviceName, camera.DeviceID)
@@ -769,6 +841,11 @@ func NewCameraStream(camera *storage.CameraInfo, resolution string, user *storag
 	}
 
 	stream.forwarder = NewRTPForwarder()
+	if server != nil {
+		stream.forwarder.AACFFmpeg = server.AACFFmpeg
+		stream.forwarder.AACLabel = camera.DeviceName
+	}
+	stream.forwarder.SetKeyframeRequester(stream.requestKeyframe)
 	if server.talkOnDemand() {
 		stream.talk = newTalker(camera.DeviceName, stream.openTalkSession)
 	}
@@ -835,11 +912,15 @@ func (cs *CameraStream) inUse() bool {
 	return cs.pending.Load() > 0 || cs.connecting.Load() || cs.active.Load()
 }
 
-// markActive commits a successful start; see inUse for the order. Callers
+// markActive commits a successful start on path (PathLocal, PathIMM or
+// PathWebRTC, for the status); see inUse for the order. Callers
 // hold mutex.
-func (cs *CameraStream) markActive() {
+func (cs *CameraStream) markActive(path string) {
 	cs.active.Store(true)
 	cs.connecting.Store(false)
+	if cs.server != nil {
+		cs.server.status.streamActive(cs, path)
+	}
 }
 
 // clientArrived takes one client off pending. A client attached without
@@ -916,7 +997,12 @@ func (cs *CameraStream) startStream(gen uint64) {
 	}
 	cs.mutex.Unlock()
 
-	if cs.tryLAN(gen) || cs.tryIMM(gen) {
+	if cs.server.noCloud() {
+		cs.startLANOnly(gen)
+		return
+	}
+	done, lanWhy := cs.tryLAN(gen)
+	if done || cs.tryIMM(gen, lanWhy) {
 		return
 	}
 
@@ -963,7 +1049,7 @@ func (cs *CameraStream) startStream(gen uint64) {
 		}
 		cs.cloudBridge = nil
 		if err == nil {
-			cs.markActive()
+			cs.markActive(PathWebRTC)
 			if len(cs.clients) == 0 { // the last client left during a LAN attempt or the retry wait
 				cs.scheduleShutdown()
 			}
@@ -1042,6 +1128,8 @@ func (cs *CameraStream) configureBridge() {
 	cs.webrtcBridge.Talkback = cs.server.sessionTalkback()
 	cs.webrtcBridge.SpeakerOff = cs.server.SpeakerOff
 	cs.webrtcBridge.WebRTCAudio = cs.server.WebRTCAudio
+	cs.webrtcBridge.LANOnly = cs.server.webrtcLANOnly()
+	cs.webrtcBridge.LANHost = cs.server.CameraLANHosts[cs.camera.DeviceID]
 	if cs.talk != nil {
 		// A new bridge takes the backchannel; on demand it goes to the talker.
 		cs.forwarder.SetBackchannelSink(cs.talk.packet)
@@ -1165,6 +1253,9 @@ func (cs *CameraStream) stopStreamInternal() {
 	wasActive := cs.active.Load()
 	cs.active.Store(false)
 	cs.connecting.Store(false)
+	if wasActive && cs.server != nil {
+		cs.server.status.streamStopped(cs)
+	}
 
 	// Cancel any pending shutdown
 	if cs.shutdownTimer != nil {
@@ -1220,6 +1311,12 @@ func (cs *CameraStream) stopStreamInternal() {
 		cs.bridgeStarted = true
 	}
 	cs.cloudBridge = nil
+	// The next stream's DESCRIBE comes before its first SPS. When no client
+	// asked for one while this stream ran (one go2rtc or Frigate), only here
+	// does the server learn the camera's parameter sets.
+	if cs.server != nil {
+		cs.server.keepParameterSets(cs)
+	}
 	// The bridge leaves the stream's forwarder alone; its clients go here.
 	cs.forwarder.Stop()
 	// After the drop, still under the lock: a client that registered with

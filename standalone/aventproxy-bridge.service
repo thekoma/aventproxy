@@ -1,0 +1,19 @@
+# systemd unit for the bridge outside Home Assistant. See standalone/README.md.
+# Adjust User and the paths, then:
+#   sudo cp aventproxy-bridge.service /etc/systemd/system/
+#   sudo systemctl daemon-reload && sudo systemctl enable --now aventproxy-bridge
+[Unit]
+Description=Philips Avent WebRTC to RTSP bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=aventproxy
+# The bridge keeps its Tuya session cache in .tuya-data under this directory.
+WorkingDirectory=/opt/aventproxy
+ExecStart=/opt/aventproxy/avent-webrtc-bridge addon --config /opt/aventproxy/philips_avent_bridge.json --bind localhost
+Restart=on-failure
+RestartSec=15
+
+[Install]
+WantedBy=multi-user.target

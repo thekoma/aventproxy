@@ -8,30 +8,40 @@ from pathlib import Path
 import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import Platform
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers import issue_registry as ir
 
 from .api import PhilipsAventAPI, TuyaAPIError
+from .bridge_status import STREAM_PATH_UNIQUE_ID_SUFFIX, status_port
 from .const import (
     CONF_API_HOST,
+    CONF_BRIDGE_HOST,
     CONF_BRIDGE_PORT,
+    CONF_CLOUD_FALLBACK,
     CONF_COUNTRY_CODE,
     CONF_DEVICE_ID,
     CONF_ECODE,
     CONF_LAN_STREAMING,
+    CONF_LAN_TALK,
     CONF_PARTNER,
     CONF_SID,
-    CONF_TALKBACK,
     CONF_UID,
+    DEFAULT_BRIDGE_HOST,
     DEFAULT_BRIDGE_PORT,
+    DEFAULT_CLOUD_FALLBACK,
     DEFAULT_LAN_STREAMING,
-    DEFAULT_TALKBACK,
+    DEFAULT_LAN_TALK,
     DOMAIN,
     TUYA_APP_KEY,
     TUYA_DEFAULT_COUNTRY_CODE,
     TUYA_PACKAGE_NAME,
     TUYA_SIGNING_KEY,
+    active_rtsp_password,
+    active_status_token,
     rtsp_paths,
+    talkback_enabled,
     unique_camera_name,
 )
 from .coordinator import PhilipsAventCoordinator
@@ -47,6 +57,7 @@ from .payload import (
     write_bridge_config_file,
 )
 from .region import DEFAULT_DATA_CENTER, api_host, api_url_for_host
+from .rtsp_auth_check import RTSP_AUTH_BRIDGE_VERSION, bridge_asks_for_password, watch_rtsp_password
 from .services import async_setup_services
 
 _LOGGER = logging.getLogger(__name__)
@@ -73,6 +84,13 @@ async def _write_bridge_config(
 ) -> None:
     """Write bridge config JSON for the add-on."""
     bridge_port = entry.options.get(CONF_BRIDGE_PORT, DEFAULT_BRIDGE_PORT)
+    # The bridge serves /status only while a Stream path sensor is enabled;
+    # _on_entity_change writes this again when one is enabled or disabled.
+    enabled_sensors = [
+        e.unique_id
+        for e in er.async_entries_for_config_entry(er.async_get(hass), entry.entry_id)
+        if e.domain == "sensor" and e.disabled_by is None
+    ]
     bridge_config = build_bridge_config(
         signing_key=TUYA_SIGNING_KEY,
         sid=entry.data[CONF_SID],
@@ -82,12 +100,17 @@ async def _write_bridge_config(
         device_id=api.device_id,
         package_name=TUYA_PACKAGE_NAME,
         api_host=_entry_api_host(entry),
-        talkback=entry.options.get(CONF_TALKBACK, DEFAULT_TALKBACK),
+        talkback=talkback_enabled(entry.options),
         uid=entry.data.get(CONF_UID, ""),
         lan_streaming=entry.options.get(CONF_LAN_STREAMING, DEFAULT_LAN_STREAMING),
+        lan_talk=entry.options.get(CONF_LAN_TALK, DEFAULT_LAN_TALK),
         lan=lan,
+        cloud_fallback=entry.options.get(CONF_CLOUD_FALLBACK, DEFAULT_CLOUD_FALLBACK),
+        rtsp_password=active_rtsp_password(entry.options),
+        status_token=active_status_token(entry.options),
         bridge_port=bridge_port,
         cameras=cameras,
+        status_port=status_port(bridge_port, enabled_sensors),
     )
     bridge_path = Path(hass.config.path(bridge_config_filename(entry.entry_id)))
     # Owner-only: the file carries a live Tuya session and /config is mounted
@@ -151,6 +174,44 @@ async def _async_options_updated(hass: HomeAssistant, entry: ConfigEntry) -> Non
     if loaded is not None and loaded.get("options") == dict(entry.options):
         return
     await hass.config_entries.async_reload(entry.entry_id)
+
+
+def _rtsp_password_issue_id(entry: ConfigEntry) -> str:
+    return f"rtsp_password_not_enforced_{entry.entry_id}"
+
+
+def _check_rtsp_password(hass: HomeAssistant, entry: ConfigEntry) -> None:
+    """With the RTSP password on, raise a repair issue while the bridge does not ask for it.
+
+    A bridge older than RTSP_AUTH_BRIDGE_VERSION ignores the password and
+    serves every client, while the option says the streams are protected.
+    """
+    issue_id = _rtsp_password_issue_id(entry)
+    if not active_rtsp_password(entry.options):
+        ir.async_delete_issue(hass, DOMAIN, issue_id)
+        return
+    host = entry.options.get(CONF_BRIDGE_HOST, DEFAULT_BRIDGE_HOST) or DEFAULT_BRIDGE_HOST
+    port = entry.options.get(CONF_BRIDGE_PORT, DEFAULT_BRIDGE_PORT)
+
+    def _report(asks: bool) -> None:
+        if asks:
+            ir.async_delete_issue(hass, DOMAIN, issue_id)
+            return
+        ir.async_create_issue(
+            hass,
+            DOMAIN,
+            issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="rtsp_password_not_enforced",
+            translation_placeholders={"bridge": f"{host}:{port}", "version": RTSP_AUTH_BRIDGE_VERSION},
+        )
+
+    entry.async_create_background_task(
+        hass,
+        watch_rtsp_password(lambda: bridge_asks_for_password(host, port), _report),
+        "philips_avent_rtsp_password_check",
+    )
 
 
 def _purge_stored_password(hass: HomeAssistant, entry: ConfigEntry) -> None:
@@ -385,8 +446,28 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     await async_setup_services(hass)
+    _check_rtsp_password(hass, entry)
 
     entry.async_on_unload(entry.add_update_listener(_async_options_updated))
+
+    @callback
+    def _on_entity_change(event) -> None:
+        # Enabling a Stream path sensor reloads the entry after 30 s, disabling one
+        # does not: rewrite the bridge config on either, so /status follows the sensor.
+        if event.data.get("action") != "update" or "disabled_by" not in event.data.get("changes", {}):
+            return
+        changed = er.async_get(hass).async_get(event.data["entity_id"])
+        if (
+            changed is not None
+            and changed.config_entry_id == entry.entry_id
+            and changed.unique_id.endswith(STREAM_PATH_UNIQUE_ID_SUFFIX)
+            and _live()
+        ):
+            entry.async_create_background_task(
+                hass, _rewrite_bridge_config(refetch=False), "philips_avent_bridge_config"
+            )
+
+    entry.async_on_unload(hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, _on_entity_change))
 
     return True
 
@@ -396,6 +477,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
     if unload_ok:
+        # No check runs while the entry is unloaded (disabled, say); setup raises the issue again if it still applies.
+        ir.async_delete_issue(hass, DOMAIN, _rtsp_password_issue_id(entry))
         data = hass.data[DOMAIN].pop(entry.entry_id)
         for coordinator in data["coordinators"].values():
             await coordinator.stop_lan()
@@ -410,6 +493,7 @@ async def async_remove_entry(hass: HomeAssistant, entry: ConfigEntry) -> None:
     Without this the file survived the removal, and the add-on could pick it
     over the file of whatever entry the user created next (issue #52).
     """
+    ir.async_delete_issue(hass, DOMAIN, _rtsp_password_issue_id(entry))
     bridge_path = Path(hass.config.path(bridge_config_filename(entry.entry_id)))
 
     def _unlink() -> bool:

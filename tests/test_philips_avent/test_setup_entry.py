@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import sys
 
 import aiohttp
 import pytest
 
-from .ha_stand_in import PKG, PKG_DIR, _Names, home_assistant_installed, load
+from .ha_stand_in import PKG, PKG_DIR, RegistryEntry, _Names, home_assistant_installed, load
 
 pytestmark = pytest.mark.skipif(home_assistant_installed(), reason="uses a stand-in for Home Assistant")
 
@@ -43,11 +44,22 @@ class FakeConfigEntries:
         self.forwarded.append(entry.entry_id)
 
 
+class FakeBus:
+    def __init__(self):
+        self.listeners = []
+
+    def async_listen(self, event_type, listener):
+        self.listeners.append((event_type, listener))
+        return lambda: None
+
+
 class FakeHass:
     def __init__(self):
         self.config = FakeConfig()
         self.config_entries = FakeConfigEntries()
         self.data = {}
+        self.bus = FakeBus()
+        self.tasks = []
 
     async def async_add_executor_job(self, func, *args):
         return func(*args)
@@ -67,6 +79,7 @@ class FakeEntry:
         return lambda: None
 
     def async_create_background_task(self, hass, coro, name):
+        hass.tasks.append(name)
         coro.close()
 
 
@@ -94,6 +107,7 @@ def setup(monkeypatch):
     async def _no_write(hass, entry, api, cameras, lan):
         return None
 
+    write_bridge_config = module._write_bridge_config
     monkeypatch.setattr(module, "_write_bridge_config", _no_write)
 
     def tuya(code, message):
@@ -103,7 +117,7 @@ def setup(monkeypatch):
         except update_failed as err:
             return err
 
-    def run(failures, cameras=CAMERAS):
+    def run(failures, cameras=CAMERAS, options=None):
         """failures: monitor id -> the coordinator's failure in its first refresh."""
 
         class FakeCoordinator:
@@ -134,6 +148,8 @@ def setup(monkeypatch):
 
         monkeypatch.setattr(module, "PhilipsAventCoordinator", FakeCoordinator)
         hass, entry = FakeHass(), FakeEntry(cameras)
+        if options is not None:
+            entry.options = options
 
         async def scenario():
             try:
@@ -147,6 +163,8 @@ def setup(monkeypatch):
 
     run.tuya = tuya
     run.module = module
+    run.registry = sys.modules["homeassistant.helpers.entity_registry"].registry
+    run.write_bridge_config = write_bridge_config
     run.exceptions = exceptions
     return run
 
@@ -244,3 +262,149 @@ class TestUpdateListener:
         entry = type("Entry", (), {"entry_id": "entry1", "options": {}})()
         asyncio.run(setup.module._async_options_updated(hass, entry))
         assert hass.config_entries.reloaded == ["entry1"]
+
+
+class TestStatusPort:
+    """The bridge serves /status only while a Stream path sensor of the entry is enabled."""
+
+    @staticmethod
+    def _written(setup, monkeypatch, tmp_path, *entries):
+        registry = setup.registry
+        for e in entries:
+            registry.entities[e.entity_id] = e
+        hass = FakeHass()
+        monkeypatch.setattr(hass.config, "path", lambda *parts: str(tmp_path.joinpath(*parts)))
+        monkeypatch.setattr(hass.config_entries, "async_entries", lambda domain: [FakeEntry()], raising=False)
+        api = type("Api", (), {"device_id": "dev"})()
+        asyncio.run(setup.write_bridge_config(hass, FakeEntry(), api, CAMERAS, {}))
+        return json.loads((tmp_path / "philips_avent_bridge_entry1.json").read_text())
+
+    def test_off_without_a_stream_path_sensor(self, setup, monkeypatch, tmp_path):
+        config = self._written(setup, monkeypatch, tmp_path, RegistryEntry("sensor.a_temperature", "cam1_temperature", "entry1"))
+        assert "status_port" not in config
+
+    def test_off_while_the_sensor_is_disabled(self, setup, monkeypatch, tmp_path):
+        config = self._written(
+            setup, monkeypatch, tmp_path, RegistryEntry("sensor.a_stream_path", "cam1_stream_path", "entry1", "integration")
+        )
+        assert "status_port" not in config
+
+    def test_off_for_another_entrys_sensor(self, setup, monkeypatch, tmp_path):
+        config = self._written(setup, monkeypatch, tmp_path, RegistryEntry("sensor.b_stream_path", "cam9_stream_path", "entry2"))
+        assert "status_port" not in config
+
+    def test_on_the_port_after_rtsp_while_one_is_enabled(self, setup, monkeypatch, tmp_path):
+        config = self._written(
+            setup, monkeypatch, tmp_path,
+            RegistryEntry("sensor.a_stream_path", "cam1_stream_path", "entry1", "integration"),
+            RegistryEntry("sensor.b_stream_path", "cam2_stream_path", "entry1"),
+        )
+        assert config["bridge_port"] == 38554
+        assert config["status_port"] == 38555
+
+    @pytest.mark.parametrize(
+        ("entity_id", "unique_id", "changes", "rewrites"),
+        [
+            pytest.param("sensor.a_stream_path", "cam1_stream_path", {"disabled_by": "integration"}, True, id="enabled"),
+            pytest.param("sensor.a_stream_path", "cam1_stream_path", {"disabled_by": None}, True, id="disabled"),
+            pytest.param("sensor.a_stream_path", "cam1_stream_path", {"name": None}, False, id="renamed"),
+            pytest.param("sensor.a_temperature", "cam1_temperature", {"disabled_by": "integration"}, False, id="other-sensor"),
+        ],
+    )
+    def test_enabling_or_disabling_the_sensor_rewrites_the_config(self, setup, entity_id, unique_id, changes, rewrites):
+        ok, hass, _ = setup({})
+        assert ok is True
+        setup.registry.entities[entity_id] = RegistryEntry(entity_id, unique_id, "entry1")
+        [(event_type, listener)] = hass.bus.listeners
+        assert event_type == "entity_registry_updated"
+        event = type("Event", (), {"data": {"action": "update", "entity_id": entity_id, "changes": changes}})()
+        listener(event)
+        assert hass.tasks == (["philips_avent_bridge_config"] if rewrites else [])
+
+
+class TestRTSPPasswordCheck:
+    """With the RTSP password on, setup starts the check whose answers raise or clear a repair issue."""
+
+    @staticmethod
+    def _check(setup, options):
+        tasks = []
+
+        class Entry(FakeEntry):
+            def async_create_background_task(self, hass, coro, name):
+                tasks.append(coro)
+
+        entry = Entry()
+        entry.options = options
+        registry = sys.modules["homeassistant.helpers.issue_registry"].registry
+        setup.module._check_rtsp_password(FakeHass(), entry)
+        return tasks, registry.issues
+
+    def test_off_clears_the_issue_and_checks_nothing(self, setup):
+        registry = sys.modules["homeassistant.helpers.issue_registry"].registry
+        registry.issues[("philips_avent", "rtsp_password_not_enforced_entry1")] = {}
+        tasks, issues = self._check(setup, {"rtsp_auth": False, "bridge_rtsp_password": "pw"})
+        assert tasks == [] and issues == {}
+
+    def test_on_raises_the_issue_while_the_bridge_serves_without_it(self, setup, monkeypatch):
+        options = {"rtsp_auth": True, "bridge_rtsp_password": "pw", "bridge_host": "", "bridge_port": 40000}
+        probed = []
+
+        async def fake_probe(host, port):
+            probed.append((host, port))
+            return answers.pop(0)
+
+        answers = [False, True]
+        monkeypatch.setattr(setup.module, "bridge_asks_for_password", fake_probe)
+        tasks, issues = self._check(setup, options)
+        [watch] = tasks
+        seen = []
+
+        async def run():
+            # The watch waits a minute first and half an hour between checks: step it by hand.
+            real_sleep = asyncio.sleep
+
+            async def no_sleep(delay):
+                seen.append(dict(issues))
+                await real_sleep(0)
+
+            monkeypatch.setattr(asyncio, "sleep", no_sleep)
+            await watch
+
+        asyncio.run(run())
+        # An empty host is localhost, as in the camera's stream URL.
+        assert probed == [("localhost", 40000), ("localhost", 40000)]
+        # Before the first check no issue; after the 200-like answer one, with the bridge's address; after the 401 none.
+        assert seen[0] == {}
+        assert seen[1] == {("philips_avent", "rtsp_password_not_enforced_entry1"): {
+            "is_fixable": False,
+            "severity": "warning",
+            "translation_key": "rtsp_password_not_enforced",
+            "translation_placeholders": {"bridge": "localhost:40000", "version": "2026.12.0"},
+        }}
+        assert issues == {}
+
+    def test_setup_starts_the_check_only_with_the_option_on(self, setup):
+        _, hass, _ = setup({}, options={"lan_streaming": False, "rtsp_auth": True, "bridge_rtsp_password": "pw"})
+        assert hass.tasks == ["philips_avent_rtsp_password_check"]
+        _, hass, _ = setup({})
+        assert hass.tasks == []
+
+    def test_unloading_the_entry_clears_the_issue(self, setup):
+        # A disabled entry runs no check that could clear it; setup raises it again if it still applies.
+        ok, hass, _ = setup({})
+        assert ok is True
+
+        async def unload_platforms(entry, platforms):
+            return True
+
+        hass.config_entries.async_unload_platforms = unload_platforms
+        registry = sys.modules["homeassistant.helpers.issue_registry"].registry
+        registry.issues[("philips_avent", "rtsp_password_not_enforced_entry1")] = {}
+        assert asyncio.run(setup.module.async_unload_entry(hass, FakeEntry())) is True
+        assert registry.issues == {}
+
+    def test_removing_the_entry_clears_the_issue(self, setup):
+        registry = sys.modules["homeassistant.helpers.issue_registry"].registry
+        registry.issues[("philips_avent", "rtsp_password_not_enforced_entry1")] = {}
+        asyncio.run(setup.module.async_remove_entry(FakeHass(), FakeEntry()))
+        assert registry.issues == {}

@@ -32,9 +32,9 @@ type RTPForwarder struct {
 	firstVideoPacket bool
 	firstAudioPacket bool
 
-	// H264 SPS/PPS cache for parameter set injection
-	spsPacket *rtp.Packet
-	ppsPacket *rtp.Packet
+	// The source's last SPS and PPS (NAL units), injected ahead of an IDR
+	// that comes without them and announced in the SDP (paramsets.go).
+	spsNAL, ppsNAL []byte
 
 	// Timestamp rebasing. The camera sends one constant RTP timestamp, so
 	// video timestamps come from the wall clock, one per frame (every packet
@@ -46,6 +46,12 @@ type RTPForwarder struct {
 	// sequence numbers of everything after them.
 	videoSeqOffset uint16
 
+	// Whether an SPS and a PPS reached the clients since the last slice of
+	// a coded picture that was not an IDR: an IDR then has its parameter
+	// sets, and cached ones are injected ahead of it only when it has not.
+	sentSPS bool
+	sentPPS bool
+
 	// The camera's Wi-Fi link swaps adjacent packets; restore order before
 	// frames are stamped and forwarded.
 	videoOrder *rtpReorderBuffer
@@ -56,6 +62,44 @@ type RTPForwarder struct {
 	// backchannelSink takes talkback audio from the clients; see
 	// SetBackchannelSink.
 	backchannelSink func(*rtp.Packet)
+
+	// AACFFmpeg is the ffmpeg that encodes the AAC track (aac.go); "" leaves
+	// the track out. AACLabel names the stream in its log lines.
+	AACFFmpeg string
+	AACLabel  string
+	aac       *aacEncoder
+	aacGen    uint64 // which encoder's frames are current
+	aacClock  aacClock
+	aacSeq    uint16
+	// aacStarted: the AAC clients got their first frame (the silent one).
+	aacStarted bool
+	// aacRetry holds off a new encoder after one that failed; aacFailures
+	// counts failures in a row (the wait doubles, and only the first is
+	// logged as a warning). aacStarting: an encoder is being started, outside
+	// the lock.
+	aacRetry    time.Time
+	aacFailures int
+	aacStarting bool
+	// aacALaw is the G.711 law of the encoder running or starting.
+	aacALaw bool
+
+	// Keyframe requests for clients that start playing (keyframe.go).
+	// keyframeRequester asks the source for one; see SetKeyframeRequester.
+	keyframeRequester func()
+	keyframeWanted    bool      // a client started playing and no IDR came since
+	keyframeAskedAt   time.Time // when the last request went out
+	keyframeAsks      int       // requests made for the current wait
+	keyframeGaveUp    bool      // the current wait used its requests, and said so
+}
+
+// aacRetryAfter is the wait after the given number of encoder failures in a
+// row: 5 s, doubling, at most 5 minutes.
+func aacRetryAfter(failures int) time.Duration {
+	wait := 5 * time.Second
+	for i := 1; i < failures && wait < 5*time.Minute; i++ {
+		wait *= 2
+	}
+	return min(wait, 5*time.Minute)
 }
 
 type RTPClient struct {
@@ -90,6 +134,15 @@ type RTPClient struct {
 	videoRTPChannel     byte
 	audioRTPChannel     byte
 	backAudioRTPChannel byte
+	// noVideo and noAudio mark a TCP client that did not set up that track
+	// (AddTCPClientTracks): an unset channel is 0, the video's, so the channel
+	// number cannot tell. Both false, the default, sends both, as before.
+	noVideo, noAudio bool
+
+	// The AAC track, only for a client that set it up (SetupAACTrack).
+	aacOn         bool
+	aacRTPChannel byte
+	aacConn       *net.UDPConn
 
 	lastActivity time.Time
 
@@ -100,6 +153,11 @@ type RTPClient struct {
 	// failing is set while sends to this client fail with an error that is
 	// not a dead client's, so that streak is logged once, not per packet.
 	failing bool
+
+	// keyframeWaitSince is when the client started playing, until the first
+	// IDR after it; zero otherwise. Only for the log line that says how long
+	// the client waited for a picture.
+	keyframeWaitSince time.Time
 }
 
 func NewRTPForwarder() *RTPForwarder {
@@ -232,14 +290,23 @@ func (rf *RTPForwarder) Play(sessionID string) bool {
 	rf.mutex.Lock()
 	defer rf.mutex.Unlock()
 	client, ok := rf.clients[sessionID]
-	if ok {
+	if ok && !client.playing {
 		client.playing = true
+		rf.clientStartedLocked(client, time.Now())
 	}
 	return ok
 }
 
-// AddTCPClient adds an interleaved client, at PLAY, and starts its media.
+// AddTCPClient adds an interleaved client, at PLAY, and starts its media,
+// on both the video and the G.711 track.
 func (rf *RTPForwarder) AddTCPClient(sessionID string, conn net.Conn, videoRTPChannel, audioRTPChannel, backAudioRTPChannel byte) error {
+	return rf.AddTCPClientTracks(sessionID, conn, videoRTPChannel, audioRTPChannel, backAudioRTPChannel, true, true)
+}
+
+// AddTCPClientTracks is AddTCPClient for a client that set up only some of
+// the tracks: video and audio say which, and a track it did not set up gets
+// nothing. The flags are set with the client, before any media reaches it.
+func (rf *RTPForwarder) AddTCPClientTracks(sessionID string, conn net.Conn, videoRTPChannel, audioRTPChannel, backAudioRTPChannel byte, video, audio bool) error {
 	rf.mutex.Lock()
 	defer rf.mutex.Unlock()
 
@@ -250,8 +317,12 @@ func (rf *RTPForwarder) AddTCPClient(sessionID string, conn net.Conn, videoRTPCh
 		existingClient.videoRTPChannel = videoRTPChannel
 		existingClient.audioRTPChannel = audioRTPChannel
 		existingClient.backAudioRTPChannel = backAudioRTPChannel
+		existingClient.noVideo, existingClient.noAudio = !video, !audio
 		existingClient.lastActivity = time.Now()
-		existingClient.playing = true
+		if !existingClient.playing {
+			existingClient.playing = true
+			rf.clientStartedLocked(existingClient, existingClient.lastActivity)
+		}
 		return nil
 	}
 
@@ -263,11 +334,14 @@ func (rf *RTPForwarder) AddTCPClient(sessionID string, conn net.Conn, videoRTPCh
 		videoRTPChannel:     videoRTPChannel,
 		audioRTPChannel:     audioRTPChannel,
 		backAudioRTPChannel: backAudioRTPChannel,
+		noVideo:             !video,
+		noAudio:             !audio,
 		lastActivity:        time.Now(),
 		playing:             true, // added at PLAY
 	}
 
 	rf.clients[sessionID] = client
+	rf.clientStartedLocked(client, client.lastActivity)
 
 	core.Logger.Trace().Msgf("Added TCP RTP client %s (video channel:%d, audio channel:%d, back audio channel:%d)",
 		sessionID, videoRTPChannel, audioRTPChannel, backAudioRTPChannel)
@@ -277,7 +351,7 @@ func (rf *RTPForwarder) AddTCPClient(sessionID string, conn net.Conn, videoRTPCh
 // close releases the sockets the forwarder opened for a client. The RTSP
 // connection of a TCP client belongs to the server and is left alone.
 func (c *RTPClient) close() {
-	for _, conn := range []*net.UDPConn{c.videoConn, c.audioConn, c.backchannelListener, c.backchannelRTCPListener} {
+	for _, conn := range []*net.UDPConn{c.videoConn, c.audioConn, c.aacConn, c.backchannelListener, c.backchannelRTCPListener} {
 		if conn != nil {
 			_ = conn.Close()
 		}
@@ -292,7 +366,237 @@ func (rf *RTPForwarder) RemoveClient(sessionID string) {
 		client.close()
 		delete(rf.clients, sessionID)
 		core.Logger.Trace().Msgf("Removed RTP client %s", sessionID)
+		rf.stopAACIfUnusedLocked()
 	}
+}
+
+// SetupAACTrack gives a client the AAC track: on the interleaved channel for
+// TCP, to udpPort at the address of its RTSP connection for UDP (as the other
+// tracks). The client must have been added already.
+func (rf *RTPForwarder) SetupAACTrack(sessionID string, channel byte, udpPort int) error {
+	rf.mutex.Lock()
+	defer rf.mutex.Unlock()
+
+	client, exists := rf.clients[sessionID]
+	if !exists {
+		return fmt.Errorf("client %s not found", sessionID)
+	}
+	if client.transportMode == TransportUDP && client.aacConn == nil {
+		if udpPort <= 0 {
+			return fmt.Errorf("client %s: no UDP port for the AAC track", sessionID)
+		}
+		ip := remoteIP(client.control)
+		if ip == nil {
+			return fmt.Errorf("no address to send UDP client %s its AAC track", sessionID)
+		}
+		conn, err := dialClientUDP(ip, udpPort)
+		if err != nil {
+			return fmt.Errorf("failed to create AAC UDP connection: %w", err)
+		}
+		client.aacConn = conn
+	}
+	client.aacRTPChannel = channel
+	client.aacOn = true
+	return nil
+}
+
+// encodeAACLocked hands one G.711 payload to the AAC encoder, starting one
+// when a client has the track. Callers hold rf.mutex.
+func (rf *RTPForwarder) encodeAACLocked(packet *rtp.Packet) {
+	if rf.AACFFmpeg == "" || !rf.hasAACClientLocked() {
+		return
+	}
+	// Only PCMU (0) and PCMA (8) are G.711; anything else, such as Opus
+	// from a WebRTC session, would come out of the encoder as noise.
+	if packet.PayloadType != 0 && packet.PayloadType != 8 {
+		return
+	}
+	alaw := packet.PayloadType == 8
+	if (rf.aac != nil || rf.aacStarting) && alaw != rf.aacALaw {
+		// The law changed, as when the cloud takes over from the LAN, which
+		// tags everything PCMU: a new encoder, on the same timeline, since
+		// the clients stay. One still starting is dropped by its generation,
+		// and the next packet starts the new one.
+		law := "PCMU"
+		if alaw {
+			law = "PCMA"
+		}
+		core.Logger.Info().Msgf("Audio for %s changed to %s: restarting its AAC encoder", rf.AACLabel, law)
+		rf.closeAACLocked()
+		rf.aacGen++
+		rf.aacALaw = alaw
+	}
+	if rf.aac == nil {
+		if rf.aacStarting || time.Now().Before(rf.aacRetry) {
+			return
+		}
+		// ffmpeg is started outside the lock, which every packet of the
+		// stream needs; the audio until it runs goes without AAC.
+		rf.aacGen++
+		rf.aacStarting = true
+		rf.aacALaw = alaw
+		go rf.startAAC(rf.aacGen, alaw)
+		return
+	}
+	rf.aac.Write(packet.Payload)
+}
+
+// startAAC starts encoder gen and hands it to the forwarder, unless the
+// forwarder moved on meanwhile (no AAC client left, or a newer encoder).
+func (rf *RTPForwarder) startAAC(gen uint64, alaw bool) {
+	enc, err := newAACEncoder(rf.AACFFmpeg, alaw,
+		func(frame []byte) { rf.forwardAAC(gen, frame) },
+		func(stderr string) { rf.aacStopped(gen, stderr) })
+	rf.mutex.Lock()
+	defer rf.mutex.Unlock()
+	rf.aacStarting = false
+	if rf.aacGen != gen || !rf.hasAACClientLocked() {
+		// The forwarder moved on (a law change, no AAC client left): this
+		// start, failed or not, is not the current one and counts for nothing.
+		if err == nil {
+			enc.Close()
+		}
+		return
+	}
+	if err != nil {
+		rf.aacFailedLocked("could not start: " + err.Error())
+		return
+	}
+	select {
+	case <-enc.done:
+		// ffmpeg exited before this could take the lock: its aacStopped
+		// found no encoder and counted nothing, so the failure is counted
+		// here, and the dead one is not installed.
+		why := "exited at once"
+		if enc.stderr != nil {
+			if msg := strings.TrimSpace(enc.stderr.String()); msg != "" {
+				why += ": " + msg
+			}
+		}
+		rf.aacFailedLocked(why)
+		return
+	default:
+	}
+	rf.aac = enc
+}
+
+// aacFailedLocked holds off the next encoder for longer each failure in a
+// row and warns only about the first. Callers hold rf.mutex.
+func (rf *RTPForwarder) aacFailedLocked(why string) {
+	rf.aacFailures++
+	wait := aacRetryAfter(rf.aacFailures)
+	rf.aacRetry = time.Now().Add(wait)
+	if rf.aacFailures == 1 {
+		core.Logger.Warn().Msgf("AAC encoder for %s stopped (%s); trying again in %v, then less often while it keeps failing", rf.AACLabel, why, wait)
+	} else {
+		core.Logger.Debug().Msgf("AAC encoder for %s failed again (%s); next try in %v", rf.AACLabel, why, wait)
+	}
+}
+
+func (rf *RTPForwarder) hasAACClientLocked() bool {
+	for _, client := range rf.clients {
+		if client.aacOn {
+			return true
+		}
+	}
+	return false
+}
+
+// stopAACIfUnusedLocked ends the encoder once no client has the AAC track;
+// the next client starts a new timeline. An encoder that stopped by itself
+// is replaced on the same timeline: its clients are still listening.
+func (rf *RTPForwarder) stopAACIfUnusedLocked() {
+	if !rf.hasAACClientLocked() {
+		rf.closeAACLocked()
+		rf.aacClock = aacClock{}
+		rf.aacStarted = false
+	}
+}
+
+func (rf *RTPForwarder) closeAACLocked() {
+	if rf.aac != nil {
+		rf.aac.Close()
+		rf.aac = nil
+		rf.aacGen++
+	}
+}
+
+// aacStopped runs when an encoder's ffmpeg is gone. One that was not closed
+// on purpose is logged and replaced, after a pause, on the next audio.
+func (rf *RTPForwarder) aacStopped(gen uint64, stderr string) {
+	rf.mutex.Lock()
+	defer rf.mutex.Unlock()
+	if rf.aac == nil || rf.aacGen != gen {
+		return
+	}
+	rf.closeAACLocked()
+	if stderr == "" {
+		stderr = "no message"
+	}
+	rf.aacFailedLocked(stderr)
+}
+
+// forwardAAC sends one encoded frame to every client with the AAC track.
+func (rf *RTPForwarder) forwardAAC(gen uint64, frame []byte) {
+	rf.mutex.Lock()
+	defer rf.mutex.Unlock()
+	if rf.aac == nil || rf.aacGen != gen {
+		return // a stopped encoder's last frames
+	}
+	rf.aacStarted = true
+	if rf.aacFailures > 0 {
+		core.Logger.Info().Msgf("AAC encoder for %s runs again", rf.AACLabel)
+		rf.aacFailures = 0
+	}
+	rf.sendAACLocked(frame)
+}
+
+// sendAACLocked stamps one AAC frame and sends it to every playing client
+// with the track. Callers hold rf.mutex.
+func (rf *RTPForwarder) sendAACLocked(frame []byte) {
+	rf.aacSeq++
+	data, err := aacPacket(frame, rf.aacSeq, rf.aacClock.next(time.Now()), aacSSRC).Marshal()
+	if err != nil {
+		return
+	}
+	// A client that set up only the AAC track never meets forward()'s dead
+	// client check (it has no socket for the other tracks), so this path
+	// removes the dead ones itself, as forward() does.
+	var dead []string
+	for sessionID, client := range rf.clients {
+		if !client.aacOn || !client.playing {
+			continue
+		}
+		var err error
+		if client.transportMode == TransportUDP && client.aacConn != nil {
+			_, err = client.aacConn.Write(data)
+		} else if client.transportMode == TransportTCP && client.tcpConn != nil {
+			err = rf.sendInterleavedRTP(client.tcpConn, client.aacRTPChannel, data)
+		}
+		if err == nil {
+			continue
+		}
+		if isDeadClientError(err) {
+			dead = append(dead, sessionID)
+		} else {
+			core.Logger.Debug().Err(err).Msgf("Error forwarding AAC to client %s", sessionID)
+		}
+	}
+	rf.removeDeadClientsLocked(dead, "AAC")
+}
+
+// startAACLocked sends the AAC clients a silent frame with the first video
+// packet once an encoder runs (aacSilentFrame); the encoder's frames follow.
+// Without a running encoder (no G.711 yet, or a back-off after a failure) no
+// AAC would follow it, and the clients would keep an empty audio track.
+// Callers hold rf.mutex.
+func (rf *RTPForwarder) startAACLocked() {
+	if rf.aacStarted || rf.aac == nil || !rf.hasAACClientLocked() {
+		return
+	}
+	rf.aacStarted = true
+	rf.sendAACLocked(aacSilentFrame)
+	rf.aacClock.resync = true
 }
 
 // tcpWriteTimeout bounds one interleaved write. Packets go to every client in
@@ -329,6 +633,9 @@ func (rf *RTPForwarder) send(client *RTPClient, video bool, data []byte) (sent b
 		channel := client.audioRTPChannel
 		if video {
 			channel = client.videoRTPChannel
+		}
+		if (video && client.noVideo) || (!video && client.noAudio) {
+			return false, nil // a track it did not set up
 		}
 		return true, rf.sendInterleavedRTP(client.tcpConn, channel, data)
 	}
@@ -384,6 +691,12 @@ func (rf *RTPForwarder) forward(data []byte, video bool) {
 		}
 	}
 
+	rf.removeDeadClientsLocked(dead, track)
+}
+
+// removeDeadClientsLocked drops the clients a send found gone for good.
+// Callers hold rf.mutex.
+func (rf *RTPForwarder) removeDeadClientsLocked(dead []string, track string) {
 	for _, sessionID := range dead {
 		client := rf.clients[sessionID]
 		core.Logger.Info().Msgf("Removing dead %s client %s", track, sessionID)
@@ -397,6 +710,9 @@ func (rf *RTPForwarder) forward(data []byte, video bool) {
 			_ = client.control.Close()
 		}
 		delete(rf.clients, sessionID)
+	}
+	if len(dead) > 0 {
+		rf.stopAACIfUnusedLocked()
 	}
 }
 
@@ -415,29 +731,17 @@ func (rf *RTPForwarder) getNALType(packet *rtp.Packet) byte {
 	return nalType
 }
 
+// cacheSTAP keeps the SPS and PPS an STAP-A (type 24) aggregates.
 func (rf *RTPForwarder) cacheSTAP(packet *rtp.Packet) {
-	// STAP-A (type 24): contains multiple NAL units including SPS/PPS
 	payload := packet.Payload[1:] // skip STAP-A header byte
 	for len(payload) > 2 {
 		nalSize := int(payload[0])<<8 | int(payload[1])
 		payload = payload[2:]
-		if nalSize > len(payload) {
+		if nalSize == 0 || nalSize > len(payload) {
 			break
 		}
-		nalType := payload[0] & 0x1F
-		if nalType == 7 || nalType == 8 {
-			rf.cacheNAL(packet, nalType)
-		}
+		rf.noteParameterSetLocked(payload[0]&0x1F, payload[:nalSize])
 		payload = payload[nalSize:]
-	}
-}
-
-func (rf *RTPForwarder) cacheNAL(packet *rtp.Packet, nalType byte) {
-	switch nalType {
-	case 7:
-		rf.spsPacket = packet.Clone()
-	case 8:
-		rf.ppsPacket = packet.Clone()
 	}
 }
 
@@ -497,10 +801,8 @@ func (rf *RTPForwarder) forwardOrderedVideo(packet *rtp.Packet) {
 
 	// Cache SPS (7), PPS (8), and STAP-A (24) which may contain both
 	switch nalType {
-	case 7:
-		rf.spsPacket = packet.Clone()
-	case 8:
-		rf.ppsPacket = packet.Clone()
+	case 7, 8:
+		rf.noteParameterSetLocked(nalType, packet.Payload)
 	case 24:
 		rf.cacheSTAP(packet)
 	}
@@ -508,23 +810,48 @@ func (rf *RTPForwarder) forwardOrderedVideo(packet *rtp.Packet) {
 	if len(rf.clients) == 0 {
 		return
 	}
+	rf.noteVideoLocked(packet, nalType, time.Now())
 
-	// Before IDR keyframe (5), inject cached SPS/PPS. They belong to the
-	// IDR's access unit, so they take its timestamp and get their own
-	// sequence numbers instead of replaying the stale cached ones.
-	if nalType == 5 && rf.spsPacket != nil && rf.ppsPacket != nil {
-		for _, cached := range []*rtp.Packet{rf.spsPacket, rf.ppsPacket} {
-			injected := cached.Clone()
-			injected.Timestamp = packet.Timestamp
-			injected.SequenceNumber = packet.SequenceNumber
+	switch nalType {
+	case 1: // a slice of a picture that is not an IDR: the parameter sets sent so far precede it
+		rf.sentSPS, rf.sentPPS = false, false
+	case 7:
+		rf.sentSPS = true
+	case 8:
+		rf.sentPPS = true
+	case 24:
+		rf.sentSPS = rf.sentSPS || stapCarries(packet, 7)
+		rf.sentPPS = rf.sentPPS || stapCarries(packet, 8)
+	}
+
+	// An IDR (5) that has not had an SPS and a PPS since the last coded
+	// picture gets the cached ones ahead of it, for a viewer that joined since
+	// they last came. They belong to the IDR's access unit, so they take its
+	// timestamp and get their own sequence numbers. Never a second copy: the
+	// monitors send both ahead of every IDR, and Apple's WebRTC decoder takes
+	// the SPS and PPS that open an access unit as its parameter sets and the
+	// rest as picture data (nalu_rewriter.cc in WebKit), so the repeated pair
+	// reached VideoToolbox as part of the picture, which refused every IDR: a
+	// black picture in Safari and the Home Assistant app on iOS, with the video
+	// flowing. Whether they came is not told by the timestamp: the monitors
+	// mark the SPS and the PPS, which the frame clock takes as the end of a
+	// frame, so they get timestamps of their own. An IDR in several slices
+	// gets them once.
+	if nalType == 5 && !(rf.sentSPS && rf.sentPPS) && rf.spsNAL != nil && rf.ppsNAL != nil {
+		core.Logger.Trace().Msg("Injecting the cached SPS and PPS ahead of an IDR that came without them")
+		for _, nal := range [][]byte{rf.spsNAL, rf.ppsNAL} {
+			injected := &rtp.Packet{Header: packet.Header, Payload: append([]byte(nil), nal...)}
 			injected.Marker = false
+			injected.Extension, injected.Extensions = false, nil
 			rf.forwardVideoData(injected)
 			packet.SequenceNumber++
 			rf.videoSeqOffset++
 		}
+		rf.sentSPS, rf.sentPPS = true, true
 	}
 
 	rf.forwardVideoData(packet)
+	rf.startAACLocked()
 }
 
 func (rf *RTPForwarder) forwardVideoData(packet *rtp.Packet) {
@@ -537,7 +864,7 @@ func (rf *RTPForwarder) forwardVideoData(packet *rtp.Packet) {
 }
 
 // ForwardAudioPacket restamps a G.711 RTP packet by its samples and sends it
-// to every client.
+// to every client, and to the AAC encoder when a client has that track.
 func (rf *RTPForwarder) ForwardAudioPacket(packet *rtp.Packet) {
 	rf.mutex.Lock()
 	defer rf.mutex.Unlock()
@@ -553,6 +880,7 @@ func (rf *RTPForwarder) ForwardAudioPacket(packet *rtp.Packet) {
 	if len(rf.clients) == 0 {
 		return
 	}
+	rf.encodeAACLocked(packet)
 
 	data, err := packet.Marshal()
 	if err != nil {
@@ -572,8 +900,11 @@ func (rf *RTPForwarder) Stop() {
 		client.close()
 		delete(rf.clients, sessionID)
 	}
-	// No client survives a stop, so the clocks may start over too.
+	rf.stopAACIfUnusedLocked()
+	// No client survives a stop, so the clocks may start over too, and no
+	// one waits for a keyframe any more.
 	rf.resetSourceLocked()
+	rf.keyframeWanted = false
 	rf.videoTs, rf.audioTs = frameClock{}, audioClock{}
 
 	core.Logger.Trace().Msg("RTPForwarder stopped and all clients cleared")
@@ -594,9 +925,15 @@ func (rf *RTPForwarder) ResetMedia() {
 func (rf *RTPForwarder) resetSourceLocked() {
 	rf.firstVideoPacket = true
 	rf.firstAudioPacket = true
-	rf.spsPacket, rf.ppsPacket = nil, nil
+	rf.spsNAL, rf.ppsNAL = nil, nil
 	rf.videoSeqOffset = 0
+	rf.sentSPS, rf.sentPPS = false, false
 	rf.resetVideoOrderLocked()
+	// Requests made of the old source say nothing about the next one: a
+	// client still waiting has the next source asked afresh.
+	rf.keyframeAskedAt = time.Time{}
+	rf.keyframeAsks = 0
+	rf.keyframeGaveUp = false
 }
 
 // ResetVideoOrder forgets the packets held for reordering, for a new session
@@ -665,6 +1002,7 @@ func (rf *RTPForwarder) CleanupInactiveClients(timeout time.Duration) {
 			core.Logger.Trace().Msgf("Cleaned up inactive RTP client %s", sessionID)
 		}
 	}
+	rf.stopAACIfUnusedLocked()
 }
 
 // handleUDPBackchannelRTP passes on return audio sent from peer, the address of
