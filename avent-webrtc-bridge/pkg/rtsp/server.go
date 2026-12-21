@@ -1311,6 +1311,12 @@ func (cs *CameraStream) stopStreamInternal() {
 		cs.bridgeStarted = true
 	}
 	cs.cloudBridge = nil
+	// The next stream's DESCRIBE comes before its first SPS. When no client
+	// asked for one while this stream ran (one go2rtc or Frigate), only here
+	// does the server learn the camera's parameter sets.
+	if cs.server != nil {
+		cs.server.keepParameterSets(cs)
+	}
 	// The bridge leaves the stream's forwarder alone; its clients go here.
 	cs.forwarder.Stop()
 	// After the drop, still under the lock: a client that registered with

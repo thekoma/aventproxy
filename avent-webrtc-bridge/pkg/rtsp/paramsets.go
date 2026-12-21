@@ -75,6 +75,14 @@ func (s *RTSPServer) describeParameterSets(stream *CameraStream) parameterSets {
 	return known
 }
 
+// keepParameterSets remembers the parameter sets a stream's source sent, for
+// the camera's next stream.
+func (s *RTSPServer) keepParameterSets(stream *CameraStream) {
+	if ps := stream.forwarder.ParameterSets(); ps.complete() {
+		s.rememberParameterSets(stream.streamId, ps)
+	}
+}
+
 func (s *RTSPServer) knownParameterSets(streamID string) (parameterSets, bool) {
 	s.parameterSetsMu.Lock()
 	defer s.parameterSetsMu.Unlock()

@@ -87,3 +87,22 @@ func TestSDPCarriesTheParameterSets(t *testing.T) {
 		t.Fatalf("SDP lacks the camera's parameter sets:\n%s", sdp)
 	}
 }
+
+// A stream that no client DESCRIBEd while it ran (one go2rtc, Frigate after
+// a reconnect) still leaves its parameter sets for the next stream's DESCRIBE.
+func TestStoppedStreamLeavesItsParameterSets(t *testing.T) {
+	s := NewRTSPServer(0, nil)
+	cs := &CameraStream{streamId: "cam-hd", forwarder: NewRTPForwarder(), server: s,
+		camera: &storage.CameraInfo{DeviceID: "d", DeviceName: "n"}}
+	cs.active.Store(true)
+	cs.forwarder.ForwardVideoPacket(&rtp.Packet{Header: rtp.Header{SequenceNumber: 1}, Payload: monitorSPS})
+	cs.forwarder.ForwardVideoPacket(&rtp.Packet{Header: rtp.Header{SequenceNumber: 2}, Payload: monitorPPS})
+	cs.mutex.Lock()
+	cs.stopStreamInternal()
+	cs.mutex.Unlock()
+
+	next := &CameraStream{streamId: "cam-hd", forwarder: NewRTPForwarder()}
+	if ps := s.describeParameterSets(next); string(ps.sps) != string(monitorSPS) || string(ps.pps) != string(monitorPPS) {
+		t.Fatalf("the next stream announced %x / %x, want the stopped stream's", ps.sps, ps.pps)
+	}
+}
