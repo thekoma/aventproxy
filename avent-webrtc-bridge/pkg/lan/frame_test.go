@@ -3,6 +3,7 @@ package lan
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
 	"testing"
 )
 
@@ -49,7 +50,13 @@ func TestUnpack6699RejectsWrongKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, _, err := Unpack6699([]byte("fedcba9876543210"), frame); err == nil {
+	_, _, err = Unpack6699([]byte("fedcba9876543210"), frame)
+	if err == nil {
 		t.Fatal("expected a decrypt error with the wrong key")
+	}
+	// Outside the negotiation a frame that fails is not a wrong local key:
+	// the session key was agreed already.
+	if !errors.Is(err, errFrameAuth) || errors.Is(err, ErrWrongKey) {
+		t.Fatalf("Unpack6699 = %v; want errFrameAuth, not ErrWrongKey", err)
 	}
 }

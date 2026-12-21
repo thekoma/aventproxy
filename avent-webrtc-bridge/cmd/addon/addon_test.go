@@ -626,3 +626,25 @@ func TestCloudTransportFlag(t *testing.T) {
 		}
 	}
 }
+
+// /status is off unless the config asks for it: the integration writes
+// status_port only while a Stream path sensor is enabled.
+func TestLoadConfig_StatusPort(t *testing.T) {
+	for body, want := range map[string]int{
+		`{"bridge_port": 38554}`:                       0,
+		`{"bridge_port": 38554, "status_port": 0}`:     0,
+		`{"bridge_port": 38554, "status_port": 38555}`: 38555,
+	} {
+		p := filepath.Join(t.TempDir(), "bridge.json")
+		if err := os.WriteFile(p, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := loadConfig(p)
+		if err != nil {
+			t.Fatalf("loadConfig(%s): %v", body, err)
+		}
+		if cfg.StatusPort != want {
+			t.Errorf("%s: StatusPort = %d, want %d", body, cfg.StatusPort, want)
+		}
+	}
+}

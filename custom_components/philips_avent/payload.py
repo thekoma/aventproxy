@@ -97,6 +97,7 @@ def build_bridge_config(
     uid: str = "",
     lan_streaming: bool = True,
     lan: dict[str, dict] | None = None,
+    status_port: int = 0,
 ) -> dict:
     """Build the bridge JSON the add-on reads.
 
@@ -112,13 +113,16 @@ def build_bridge_config(
     password, so they stay out of a file that every backup copies. The address
     and protocol stay: they are no credentials, and the next setup seeds the LAN
     client from them, which keeps the file the same across restarts.
+
+    `status_port` turns on the bridge's /status for the Stream path sensor; the
+    key is written only when it is set, so the file stays as it was without it.
     """
     if not lan_streaming:
         lan = {
             camera_id: {**values, "local_key": "", "p2p_password": ""}
             for camera_id, values in (lan or {}).items()
         }
-    return {
+    config = {
         "signing_key": signing_key,
         "sid": sid,
         "ecode": ecode,
@@ -133,6 +137,9 @@ def build_bridge_config(
         "bridge_port": bridge_port,
         "cameras": build_cameras_payload(cameras, lan),
     }
+    if status_port:
+        config["status_port"] = status_port
+    return config
 
 
 def build_cameras_payload(cameras: list, lan: dict[str, dict] | None = None) -> list:

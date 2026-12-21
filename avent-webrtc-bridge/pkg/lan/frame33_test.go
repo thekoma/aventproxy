@@ -223,8 +223,8 @@ func TestDial33RefusesAnotherKey(t *testing.T) {
 			monitor33(t, "another-key-1234", 8, `{"devId":"dev2","dps":{}}`),
 		}
 	})
-	if err := dial33(); err == nil || !strings.Contains(err.Error(), "do not decrypt") {
-		t.Fatalf("got %v, want answers that do not decrypt", err)
+	if err := dial33(); err == nil || !strings.Contains(err.Error(), "do not decrypt") || !errors.Is(err, ErrWrongKey) {
+		t.Fatalf("got %v, want answers that do not decrypt, ErrWrongKey", err)
 	}
 }
 
@@ -232,8 +232,8 @@ func TestDial33RefusesAnotherDevice(t *testing.T) {
 	fake33(t, func(uint32, []byte) [][]byte {
 		return [][]byte{monitor33(t, fakeKey33, CmdDPQuery33, `{"devId":"dev2","dps":{}}`)}
 	})
-	if err := dial33(); err == nil || !strings.Contains(err.Error(), "another device") {
-		t.Fatalf("got %v, want another device", err)
+	if err := dial33(); err == nil || !strings.Contains(err.Error(), "another device") || !errors.Is(err, ErrOtherDevice) {
+		t.Fatalf("got %v, want another device, ErrOtherDevice", err)
 	}
 }
 

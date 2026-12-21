@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"os"
@@ -147,8 +148,12 @@ func TestUnpack55AA34RejectsATamperedFrame(t *testing.T) {
 	if _, _, err := Unpack55AA34(unhex(t, v.SessionKey), frame); err == nil {
 		t.Fatal("a tampered frame was accepted")
 	}
-	if _, _, err := Unpack55AA34([]byte("another-fake-key"), unhex(t, v.Answer)); err == nil {
+	_, _, err := Unpack55AA34([]byte("another-fake-key"), unhex(t, v.Answer))
+	if err == nil {
 		t.Fatal("a frame under another key was accepted")
+	}
+	if !errors.Is(err, errFrameAuth) || errors.Is(err, ErrWrongKey) {
+		t.Fatalf("Unpack55AA34 = %v; want errFrameAuth, not ErrWrongKey outside the negotiation", err)
 	}
 }
 
