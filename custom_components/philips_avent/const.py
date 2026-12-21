@@ -187,6 +187,19 @@ DEFAULT_LAN_STREAMING = True
 CONF_SNAPSHOT_INTERVAL = "snapshot_interval"
 DEFAULT_SNAPSHOT_INTERVAL = 0
 
+# Cloud fallback: what a stream uses when it does not take the LAN path.
+# "webrtc", the default, is the cloud session with the STUN/TURN servers Tuya
+# hands out. "webrtc_lan" keeps its media on the local network: no STUN/TURN
+# servers and only the cameras' host candidates on a private address
+# (signalling still goes through Tuya's cloud), so WebRTC fails when the camera
+# is not on the bridge's LAN. The bridge config gets the key only when it is not
+# the default, so a bridge config stays the same on upgrade.
+CONF_CLOUD_FALLBACK = "cloud_fallback"
+CLOUD_FALLBACK_WEBRTC = "webrtc"
+CLOUD_FALLBACK_WEBRTC_LAN = "webrtc_lan"
+CLOUD_FALLBACK_OPTIONS = [CLOUD_FALLBACK_WEBRTC, CLOUD_FALLBACK_WEBRTC_LAN]
+DEFAULT_CLOUD_FALLBACK = CLOUD_FALLBACK_WEBRTC
+
 
 def lullaby_report_id(raw: object) -> int | None:
     """The track id in a DPS 248 report, or None when there is none.

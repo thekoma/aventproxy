@@ -17,6 +17,7 @@ from .bridge_status import STREAM_PATH_UNIQUE_ID_SUFFIX, status_port
 from .const import (
     CONF_API_HOST,
     CONF_BRIDGE_PORT,
+    CONF_CLOUD_FALLBACK,
     CONF_COUNTRY_CODE,
     CONF_DEVICE_ID,
     CONF_ECODE,
@@ -26,6 +27,7 @@ from .const import (
     CONF_TALKBACK,
     CONF_UID,
     DEFAULT_BRIDGE_PORT,
+    DEFAULT_CLOUD_FALLBACK,
     DEFAULT_LAN_STREAMING,
     DEFAULT_TALKBACK,
     DOMAIN,
@@ -95,6 +97,7 @@ async def _write_bridge_config(
         uid=entry.data.get(CONF_UID, ""),
         lan_streaming=entry.options.get(CONF_LAN_STREAMING, DEFAULT_LAN_STREAMING),
         lan=lan,
+        cloud_fallback=entry.options.get(CONF_CLOUD_FALLBACK, DEFAULT_CLOUD_FALLBACK),
         bridge_port=bridge_port,
         cameras=cameras,
         status_port=status_port(bridge_port, enabled_sensors),
