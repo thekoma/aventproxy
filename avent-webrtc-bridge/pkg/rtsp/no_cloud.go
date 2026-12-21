@@ -40,7 +40,7 @@ func (cs *CameraStream) startLANOnly(gen uint64) {
 		fail(err.Error())
 		return
 	}
-	cs.markActive()
+	cs.markActive(PathLocal)
 	if len(cs.clients) == 0 { // the last client left during the attempt
 		cs.scheduleShutdown()
 	}

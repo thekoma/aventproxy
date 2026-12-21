@@ -133,7 +133,8 @@ class TestOptionsCheck:
 
     def test_options_flow_checks_and_keeps_the_input(self):
         source = flat("config_flow.py")
-        assert "if not (error := options_error(user_input)): return self.async_create_entry(title=\"\", data=user_input) errors[\"base\"] = error" in source
+        assert "if not (error := options_error(user_input)): return self.async_create_entry(" in source
+        assert "data=rtsp_auth_options(user_input, self.config_entry.options) ) errors[\"base\"] = error" in source
         assert "data_schema=self.add_suggested_values_to_schema(vol.Schema(" in source
         assert "), user_input), errors=errors, )" in source
 

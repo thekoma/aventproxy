@@ -354,6 +354,9 @@ def _load_config_flow(monkeypatch):
         def async_create_entry(self, **kwargs):
             return kwargs
 
+        def add_suggested_values_to_schema(self, schema, suggested):
+            return schema
+
     def module(name, **attrs):
         mod = types.ModuleType(name)
         mod.__dict__.update(attrs)
@@ -372,7 +375,8 @@ def _load_config_flow(monkeypatch):
     module("homeassistant.const", **vars(sys.modules["homeassistant.const"]), CONF_COUNTRY="country", CONF_EMAIL="email", CONF_PASSWORD="password")
     module("homeassistant.data_entry_flow", AbortFlow=type("AbortFlow", (Exception,), {}))
     module("homeassistant.helpers.aiohttp_client", async_get_clientsession=lambda hass: None)
-    module("homeassistant.helpers.selector", CountrySelector=lambda config: str, CountrySelectorConfig=lambda **kwargs: None)
+    module("homeassistant.helpers.selector", CountrySelector=lambda config: str, CountrySelectorConfig=lambda **kwargs: None,
+           SelectSelector=lambda config: str, SelectSelectorConfig=lambda **kwargs: None)
     import importlib
 
     return importlib.import_module(f"{package}.config_flow")

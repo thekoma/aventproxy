@@ -16,7 +16,7 @@ var (
 )
 
 func TestH264FmtpAnnouncesTheCamerasParameterSets(t *testing.T) {
-	got := h264Fmtp(parameterSets{sps: monitorSPS, pps: monitorPPS}, false)
+	got := h264Fmtp(parameterSets{sps: monitorSPS, pps: monitorPPS})
 	want := "packetization-mode=1;profile-level-id=4D0033;sprop-parameter-sets=J00AM+dAPAE=,KO48gA=="
 	if got != want {
 		t.Fatalf("fmtp = %q, want %q", got, want)
