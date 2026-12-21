@@ -312,8 +312,10 @@ func (s *RTSPServer) handleOptions(client *RTSPClient, request *RTSPRequest) {
 }
 
 func (s *RTSPServer) handleDescribe(client *RTSPClient, request *RTSPRequest) {
-	// Generate SDP for the camera stream
-	sdp := s.generateSDP(client.stream.camera, request.URL)
+	// Generate SDP for the camera stream, with the camera's parameter sets
+	ps := s.describeParameterSets(client.stream)
+	core.Logger.Trace().Msgf("DESCRIBE for %s announces the camera's parameter sets: %v", client.stream.camera.DeviceName, ps.complete())
+	sdp := s.generateSDP(client.stream.camera, request.URL, ps)
 
 	headers := map[string]string{
 		"CSeq":          strconv.Itoa(request.CSeq),
@@ -559,7 +561,9 @@ func (s *RTSPServer) handleUnsupportedMethod(client *RTSPClient, request *RTSPRe
 	sendRTSPResponse(client.conn, 501, "Not Implemented", headers, "")
 }
 
-func (s *RTSPServer) generateSDP(camera *storage.CameraInfo, baseURL string) string {
+// generateSDP describes the stream of camera; ps are the parameter sets an
+// H.264 stream announces (h264Fmtp), empty when none are known.
+func (s *RTSPServer) generateSDP(camera *storage.CameraInfo, baseURL string, ps parameterSets) string {
 	sdp := "v=0\r\n"
 	sdp += fmt.Sprintf("o=- %d %d IN IP4 0.0.0.0\r\n", time.Now().Unix(), time.Now().Unix())
 	sdp += "s=Tuya Camera Stream\r\n"
@@ -602,14 +606,14 @@ func (s *RTSPServer) generateSDP(camera *storage.CameraInfo, baseURL string) str
 				// H.264
 				videoSdp += "m=video 0 RTP/AVP 96\r\n"
 				videoSdp += "a=rtpmap:96 H264/90000\r\n"
-				videoSdp += "a=fmtp:96 packetization-mode=1;profile-level-id=42001e\r\n"
+				videoSdp += "a=fmtp:96 " + h264Fmtp(ps) + "\r\n"
 			}
 		}
 	} else {
 		// Fallback in case no video stream is found
 		videoSdp += "m=video 0 RTP/AVP 96\r\n"
 		videoSdp += "a=rtpmap:96 H264/90000\r\n"
-		videoSdp += "a=fmtp:96 packetization-mode=1;profile-level-id=42001e\r\n"
+		videoSdp += "a=fmtp:96 " + h264Fmtp(ps) + "\r\n"
 	}
 
 	videoSdp += fmt.Sprintf("a=control:%s/video\r\n", baseURL)

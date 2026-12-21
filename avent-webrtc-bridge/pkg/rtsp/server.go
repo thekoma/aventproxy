@@ -46,6 +46,12 @@ type RTSPServer struct {
 	MobileClient   *tuya.MobileSDKClient
 	mqttManager    *MQTTManager
 
+	// parameterSets are the SPS and PPS each stream (camera and resolution)
+	// sent last, which DESCRIBE announces before the next stream has sent
+	// any (paramsets.go).
+	parameterSets   map[string]parameterSets
+	parameterSetsMu sync.Mutex
+
 	// Talkback lets RTSP clients talk to the camera. Off by default; see
 	// WebRTCBridge.Talkback and issue #72.
 	Talkback bool

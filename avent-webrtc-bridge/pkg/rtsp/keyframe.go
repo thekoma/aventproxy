@@ -95,6 +95,9 @@ func (rf *RTPForwarder) SetKeyframeRequester(fn func()) {
 // keyframe, and the source is asked for one. Callers hold mutex.
 func (rf *RTPForwarder) clientStartedLocked(client *RTPClient, now time.Time) {
 	client.keyframeWaitSince = now
+	// Parameter sets sent before this client joined did not reach it: the
+	// next IDR gets the cached ones unless new ones precede it.
+	rf.sentSPS, rf.sentPPS = false, false
 	// A new viewer starts a new wait, with requests of its own.
 	rf.keyframeAsks = 0
 	rf.keyframeGaveUp = false
