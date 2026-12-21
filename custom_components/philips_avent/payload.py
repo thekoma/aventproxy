@@ -99,6 +99,8 @@ def build_bridge_config(
     lan: dict[str, dict] | None = None,
     status_port: int = 0,
     cloud_fallback: str = "webrtc",
+    rtsp_password: str | None = None,
+    status_token: str | None = None,
 ) -> dict:
     """Build the bridge JSON the add-on reads.
 
@@ -115,6 +117,10 @@ def build_bridge_config(
     only (the caller passes talkback off with it: const.talkback_enabled). It
     is written only when it is not the default, so the file, and with it the
     bridge, stays the same on upgrade.
+    `rtsp_password` makes every RTSP request authenticate (the camera
+    entity's stream URL carries it) and `status_token` guards /status, so it
+    is written only with `status_port`; without them, as before, neither asks
+    for anything.
 
     With LAN streaming off the bridge never uses the local key or the P2P
     password, so they stay out of a file that every backup copies. The address
@@ -141,11 +147,14 @@ def build_bridge_config(
         "talkback": talkback,
         "uid": uid,
         "lan_streaming": lan_streaming,
+        **({"rtsp_password": rtsp_password} if rtsp_password else {}),
         "bridge_port": bridge_port,
         "cameras": build_cameras_payload(cameras, lan),
     }
     if status_port:
         config["status_port"] = status_port
+        if status_token:
+            config["status_token"] = status_token
     if cloud_fallback != "webrtc":  # const.CLOUD_FALLBACK_WEBRTC; this module imports nothing from const
         config["cloud_fallback"] = cloud_fallback
     return config

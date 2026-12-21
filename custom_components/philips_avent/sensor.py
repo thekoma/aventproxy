@@ -52,6 +52,7 @@ from .const import (
     DPS_TEMPERATURE,
     Countdown,
     lullaby_paused,
+    active_status_token,
     lullaby_running,
     night_light_running,
 )
@@ -78,6 +79,7 @@ async def async_setup_entry(
             entry.options.get(CONF_BRIDGE_HOST) or DEFAULT_BRIDGE_HOST,
             entry.options.get(CONF_BRIDGE_PORT, DEFAULT_BRIDGE_PORT),
         ),
+        token=active_status_token(entry.options),
     )
     for cam_id, coordinator in data["coordinators"].items():
         entities.append(AventTemperatureSensor(coordinator, cam_id))
@@ -567,8 +569,6 @@ class AventTimeLeftSensor(CoordinatorEntity, RestoreEntity, SensorEntity):
     @property
     def extra_restore_state_data(self) -> _CountdownData:
         return _CountdownData(self._countdown.length, self._countdown.ends_at)
-
-
 class BridgeStatusCoordinator(DataUpdateCoordinator):
     """Polls the bridge's /status (bridge_status.py) for the Stream path sensors.
 
@@ -577,17 +577,21 @@ class BridgeStatusCoordinator(DataUpdateCoordinator):
     one restarting) makes only those sensors unavailable.
     """
 
-    def __init__(self, hass: HomeAssistant, session: aiohttp.ClientSession, url: str) -> None:
+    def __init__(
+        self, hass: HomeAssistant, session: aiohttp.ClientSession, url: str, *, token: str | None = None
+    ) -> None:
         super().__init__(
             hass, _LOGGER, name="Philips Avent bridge status", update_interval=timedelta(seconds=STATUS_POLL_SECONDS)
         )
         self._session = session
         self._url = url
+        # The bridge's /status asks for it while the RTSP streams have a password.
+        self._headers = {"Authorization": f"Bearer {token}"} if token else None
 
     async def _async_update_data(self) -> dict[str, dict]:
         try:
             async with asyncio.timeout(STATUS_TIMEOUT):
-                async with self._session.get(self._url) as response:
+                async with self._session.get(self._url, headers=self._headers) as response:
                     response.raise_for_status()
                     document = await response.json(content_type=None)
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:

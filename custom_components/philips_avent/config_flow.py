@@ -29,6 +29,7 @@ from .const import (
     CONF_ECODE,
     CONF_LAN_STREAMING,
     CONF_PARTNER,
+    CONF_RTSP_AUTH,
     CONF_SID,
     CONF_SNAPSHOT_INTERVAL,
     CONF_TALKBACK,
@@ -37,10 +38,12 @@ from .const import (
     DEFAULT_BRIDGE_PORT,
     DEFAULT_CLOUD_FALLBACK,
     DEFAULT_LAN_STREAMING,
+    DEFAULT_RTSP_AUTH,
     DEFAULT_SNAPSHOT_INTERVAL,
     DEFAULT_TALKBACK,
     DOMAIN,
     options_error,
+    rtsp_auth_options,
 )
 from .payload import strip_stored_password
 from .region import (
@@ -419,7 +422,9 @@ class PhilipsAventOptionsFlowHandler(config_entries.OptionsFlow):
         errors = {}
         if user_input is not None:
             if not (error := options_error(user_input)):
-                return self.async_create_entry(title="", data=user_input)
+                return self.async_create_entry(
+                    title="", data=rtsp_auth_options(user_input, self.config_entry.options)
+                )
             errors["base"] = error
 
         current_port = self.config_entry.options.get(
@@ -440,6 +445,7 @@ class PhilipsAventOptionsFlowHandler(config_entries.OptionsFlow):
         current_cloud_fallback = self.config_entry.options.get(
             CONF_CLOUD_FALLBACK, DEFAULT_CLOUD_FALLBACK
         )
+        current_rtsp_auth = self.config_entry.options.get(CONF_RTSP_AUTH, DEFAULT_RTSP_AUTH)
 
         return self.async_show_form(
             step_id="init",
@@ -458,6 +464,7 @@ class PhilipsAventOptionsFlowHandler(config_entries.OptionsFlow):
                     vol.Optional(CONF_CLOUD_FALLBACK, default=current_cloud_fallback): SelectSelector(
                         SelectSelectorConfig(options=CLOUD_FALLBACK_OPTIONS, translation_key=CONF_CLOUD_FALLBACK)
                     ),
+                    vol.Optional(CONF_RTSP_AUTH, default=current_rtsp_auth): bool,
                 }
             ), user_input),
             errors=errors,

@@ -881,22 +881,72 @@ func TestRTSPBind(t *testing.T) {
 	}
 }
 
-func TestBannerWarnsWhenRTSPLeavesLoopback(t *testing.T) {
+func TestBannerShowsTheBind(t *testing.T) {
 	t.Parallel()
-	for bind, warns := range map[string]bool{
-		"localhost": false, "127.0.0.1": false, "::1": false, "127.0.0.1,::1": false,
-		"0.0.0.0": true, "192.168.1.5": true,
+	var out bytes.Buffer
+	s := &Supervisor{Out: &out}
+	s.logBanner("0.0.0.0")
+	if !strings.Contains(out.String(), "RTSP bind: 0.0.0.0\n") || strings.Contains(out.String(), "WARNING") {
+		t.Errorf("banner:\n%s", out.String())
+	}
+}
+
+// The warning is for an open bind address without a password in the config,
+// not for one where the integration's option has set rtsp_password.
+func TestWarnsWhenRTSPLeavesLoopbackWithoutAPassword(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	configs := map[string]string{
+		"no password":    `{"cameras": []}`,
+		"empty password": `{"rtsp_password": ""}`,
+		"password":       `{"rtsp_password": "secret"}`,
+		"not JSON":       `rtsp_password`,
+	}
+	for name, body := range configs {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		bind, config string
+		warns        bool
+	}{
+		{"localhost", "no password", false},
+		{"127.0.0.1", "no password", false},
+		{"::1", "no password", false},
+		{"127.0.0.1,::1", "no password", false},
+		{"0.0.0.0", "no password", true},
+		{"192.168.1.5", "no password", true},
+		{"0.0.0.0", "empty password", true},
+		{"0.0.0.0", "not JSON", true},
+		{"0.0.0.0", "missing", true},
+		{"0.0.0.0", "password", false},
+		{"192.168.1.5", "password", false},
 	} {
 		var out bytes.Buffer
 		s := &Supervisor{Out: &out}
-		s.logBanner(bind)
-		if !strings.Contains(out.String(), "RTSP bind: "+bind+"\n") {
-			t.Errorf("%s: banner:\n%s", bind, out.String())
-		}
-		if got := strings.Contains(out.String(), "has no password"); got != warns {
-			t.Errorf("%s: warning shown %t, want %t", bind, got, warns)
+		s.warnIfOpen(tc.bind, filepath.Join(dir, tc.config))
+		if got := strings.Contains(out.String(), "has no password"); got != tc.warns {
+			t.Errorf("%s, %s: warning shown %t, want %t:\n%s", tc.bind, tc.config, got, tc.warns, out.String())
 		}
 	}
+}
+
+// Each bridge start reads the config again: turning the option off later
+// brings the warning back.
+func TestWarningFollowsTheConfig(t *testing.T) {
+	h := newHarness(t)
+	h.sup.Bind = "0.0.0.0"
+	h.writeConfig("philips_avent_bridge_abc.json", `{"rtsp_password": "secret"}`, time.Time{})
+	h.start()
+	h.waitForStarts(1)
+	if strings.Contains(h.log(), "has no password") {
+		t.Fatalf("warned with a password:\n%s", h.log())
+	}
+	h.writeConfig("philips_avent_bridge_abc.json", `{"cameras": []}`, time.Time{})
+	h.waitForStarts(2)
+	h.waitForLog("has no password")
+	h.assertRunning()
 }
 
 func TestCommandFlagDefaults(t *testing.T) {
