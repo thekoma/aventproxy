@@ -26,7 +26,7 @@ Home Assistant custom integration for Philips Avent SCD973/SCD923 baby monitors.
 ```bash
 PYTHONPATH=. pytest tests/test_philips_avent/ -v          # all tests
 PYTHONPATH=. pytest tests/test_philips_avent/test_api_signing.py -v  # single file
-ruff check custom_components/ examples/ tools/ --ignore E501         # lint
+ruff check custom_components/ examples/ tools/ standalone/ --ignore E501         # lint
 ```
 
 Dependencies for tests: `pip install pytest pycryptodome aiohttp voluptuous`

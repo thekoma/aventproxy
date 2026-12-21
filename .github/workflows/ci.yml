@@ -25,7 +25,7 @@ jobs:
       - name: Lint
         run: |
           pip install ruff
-          ruff check custom_components/ examples/ tools/ --ignore E501
+          ruff check custom_components/ examples/ tools/ standalone/ --ignore E501
 
       - name: Test
         run: PYTHONPATH=. pytest -v --tb=short tests/
