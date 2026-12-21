@@ -82,6 +82,32 @@ func TestUnpack55AA33RefusesADamagedFrame(t *testing.T) {
 	}
 }
 
+func TestUnpack55AA33ShortBodiesDoNotPanic(t *testing.T) {
+	for n := 0; n <= 3*16+3; n++ {
+		body := make([]byte, n)
+		for _, at := range []int{0, retcodeLen} {
+			if n >= at+3 {
+				copy(body[at:], "3.3")
+			}
+		}
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("body of %d bytes: panic %v", n, r)
+				}
+			}()
+			_, _, err := Unpack55AA33([]byte(fakeKey33), rawFrame33(1, 10, body))
+			if n == 3 && (err == nil || !strings.Contains(err.Error(), "not whole blocks")) {
+				t.Errorf("body of 3 bytes: want a not-whole-blocks error, got %v", err)
+			}
+			// return code and version header around no ciphertext
+			if n == retcodeLen+len(versionHeader33) && err != nil {
+				t.Errorf("body of %d bytes: %v", n, err)
+			}
+		}()
+	}
+}
+
 func TestUnpack55AA33WithAnotherKeyIsNoJSON(t *testing.T) {
 	_, frames := loadVectors33(t)
 	_, got, err := Unpack55AA33([]byte("another-key-1234"), unhex(t, frames["device10Retcode"].Frame))
