@@ -64,6 +64,17 @@ DPS_LIGHT_TIMER_SWITCH = "241"
 DPS_LIGHT_REMAINING = "242"      # light_timer_display, -1..86400: the set length while the light is on, 0 at the end
 DPS_TEMPERATURE = "207"
 DPS_TEMPERATURE_F = "208"
+# The temperature alert, as the Philips app 1.9.1 sets it (DeviceDpUtil): one
+# switch, 231, and a range whose limits it writes to 233 (upper) and 234 (lower)
+# as degrees C x 10^scale, taking the scale from 233's schema for both. That
+# schema is 0..4000, step 100 (examples/DPS_REFERENCE.md), so scale 2 in whole
+# degrees. The app never writes 232 (temp_min_switch). On an SCD923, 231 alone
+# armed both limits (01-12-2026: a "Low temperature" alarm with 232 off). The
+# alarm itself is a message from Tuya's cloud, not a data point.
+DPS_TEMP_ALERT = "231"           # temp_max_switch: the alert on/off, for both limits
+DPS_TEMP_HIGH = "233"            # temp_max_cvalue: upper limit
+DPS_TEMP_LOW = "234"             # temp_min_cvalue: lower limit, written with 233's scale
+TEMP_ALERT_SCALE = 2             # 233's schema scale
 DPS_MOTION_SWITCH = "134"
 DPS_MOTION_SENSITIVITY = "106"
 DPS_SOUND_SWITCH = "139"
@@ -302,6 +313,22 @@ def sensitivity_option(value) -> str | None:
         if str(value) == raw:
             return option
     return None
+
+
+def temp_alert_celsius(value) -> float | None:
+    """A temperature alert limit (degrees C x 10^scale) in degrees C, or None."""
+    try:
+        return int(value) / 10**TEMP_ALERT_SCALE
+    except (TypeError, ValueError):
+        return None
+
+
+def temp_alert_raw(celsius: float) -> int:
+    """Degrees C as the app writes a limit, x 10^scale, for 233 and 234 alike,
+    rounded first to a whole degree (half up), the schema's step. The entity's
+    step of 1 is only a hint to the frontend; a service call or a Fahrenheit
+    display can still pass 22.5 or 26.667."""
+    return math.floor(celsius + 0.5) * 10**TEMP_ALERT_SCALE
 
 
 def lullaby_report_id(raw: object) -> int | None:

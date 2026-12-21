@@ -20,6 +20,7 @@ from .const import (
     DPS_PRIVACY_MODE,
     DPS_SENSEIQ_SWITCH,
     DPS_SOUND_SWITCH,
+    DPS_TEMP_ALERT,
 )
 from .coordinator import PhilipsAventCoordinator
 from .entity import add_entities_when_ready, build_device_info, dps_present
@@ -56,6 +57,11 @@ async def async_setup_entry(
                 # "Detect crying": a detection setting like Detect motion and sound.
                 (DPS_CRY_DET_SWITCH, "mdi:emoticon-cry-outline", "cry_alert", _config_switch),
             )
+        ], entry.async_on_unload)
+        # The temperature alert, once its data point is reported.
+        add_entities_when_ready(coordinator, async_add_entities, [
+            (dps_present(DPS_TEMP_ALERT), partial(
+                _config_switch, coordinator, cam_id, DPS_TEMP_ALERT, "mdi:thermometer-alert", "temp_alert")),
         ], entry.async_on_unload)
     async_add_entities(entities)
 
