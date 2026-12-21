@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 
 DOMAIN = "philips_avent"
 
@@ -47,6 +48,7 @@ DPS_BRIGHTNESS = "158"
 DPS_LIGHT_COLOR = "204"
 DPS_LIGHT_TIMER = "240"
 DPS_LIGHT_TIMER_SWITCH = "241"
+DPS_LIGHT_REMAINING = "242"      # light_timer_display, -1..86400: the set length while the light is on, 0 at the end
 DPS_TEMPERATURE = "207"
 DPS_TEMPERATURE_F = "208"
 DPS_MOTION_SWITCH = "134"
@@ -59,6 +61,7 @@ DPS_LULLABY_MODE = "203"
 DPS_LULLABY_STATE = "246"
 DPS_LULLABY_TIMER_SWITCH = "243"
 DPS_LULLABY_TIMER = "244"
+DPS_LULLABY_REMAINING = "245"    # lullaby_display, -1..86400: the set length while it plays, 0 at the end
 DPS_PRIVACY_MODE = "237"
 DPS_POWER_STATUS = "205"
 DPS_FLIP = "102"
@@ -226,6 +229,158 @@ def mirror_dps_to_cloud(dps: dict) -> bool:
     forwards it to the camera, so Next would advance two tracks (issue #91).
     """
     return dps.get(DPS_LULLABY_CONTROL) not in LULLABY_STEP_COMMANDS
+
+
+def seconds_left(value) -> int | None:
+    """A timer's time left in seconds; 0 when it is not running (-1), None when unknown."""
+    try:
+        seconds = int(value)
+    except (TypeError, ValueError):
+        return None
+    return max(seconds, 0)
+
+
+class Countdown:
+    """Counts a lullaby or night light timer down between the monitor's reports.
+
+    The monitor does not count DPS 245 or 242 down: while the lullaby plays
+    (245) or the light is on (242) it holds the length the timer was set to,
+    and it reads 0 when the timer ends. Measured with 5-minute timers: 245 on
+    an SCD923 over the cloud (21-11-2026), 245 and 242 on an SCD923 and an
+    SCD951 over the LAN (01-12-2026; the light went off at 5:00 and 242 read
+    0 before and after the run, but still 300 just after the light was
+    switched off by hand). A new length while the lullaby plays restarts
+    the monitor's timer at that moment, and so does the light going on again
+    after it was switched off (SCD951, 01-12-2026). While nothing plays 245
+    reads either 0 or the set length (21-11-2026: 300 or 0 on an SCD923,
+    5400 or 0 on an SCD951; 01-12-2026: 1800 on an SCD923 before a run,
+    300 after a stop on both), and with the light off 242 read 1800 once
+    from the cloud (02-11-2026). So the length alone cannot tell a run from
+    a held value; `running` (the lullaby playing, DPS 246; the light on, DPS
+    138) can.
+
+    The end is the moment a run starts, or a new length is seen while it
+    runs, plus that length; the same length reported again keeps the end,
+    and a stop clears it. A pause (`paused`, lullaby_paused) keeps the end:
+    the monitor's own timer runs on through a pause, so a resume ends at the
+    original time (01-12-2026, 5-minute timer: an SCD951 paused from Home
+    Assistant for 30 or 60 s and resumed ended 5:00 after the first play; an
+    SCD923 that played again by itself 19 s after a pause from Home
+    Assistant ended 5:00 to 5:07 after the first play). Anything else that
+    stops the lullaby clears the end at once, and the next play is a new
+    run: a stop and a play start a full run again (both models), and a talk
+    from the Philips app, which interrupts the lullaby until it plays again
+    by itself, restarts the monitor's timer at that resume (SCD923,
+    01-12-2026: a 45 s talk, the run ended 5:00 after the resume). A pause
+    that lasts past the end clears it at the next report (245 read 0 at 5:00
+    while an SCD951 stood paused), and a play after it starts a new run.
+    After a restart the end comes back from the saved state, as long as the
+    length is still the same and the end has not passed. Times are seconds
+    since the epoch.
+
+    Without `running` (None: 246 or 138 not reported) only the length counts,
+    as a fallback: a monitor that never reports them still gets a countdown
+    from the first report of a length. The cost is that a held length then
+    counts down while nothing runs, and a start with the length of the run
+    before it keeps that run's end (it showed 0 for a whole lullaby on
+    02-11-2026).
+    """
+
+    def __init__(self, length: int | None = None, ends_at: float | None = None):
+        self.length = length
+        self.ends_at = ends_at
+        self.paused = False
+
+    @classmethod
+    def restored(cls, saved: dict, now: float) -> Countdown:
+        """The countdown saved before a restart (length and ends_at).
+
+        An end that passed while Home Assistant was down belongs to a run that
+        is over, so a new run of the same length counts anew.
+        """
+        length, ends_at = saved.get("length"), saved.get("ends_at")
+        if not isinstance(length, int) or not isinstance(ends_at, (int, float)):
+            return cls()
+        return cls(length, float(ends_at) if ends_at > now else None)
+
+    def seen(self, value, now: float, running: bool | None = None, paused: bool = False) -> None:
+        length = seconds_left(value)
+        if length is None:
+            length = self.length
+        if length is None:
+            return
+        if running is False and paused and self.ends_at is not None and self.ends_at > now and length:
+            self.paused = True                        # the monitor's timer runs on
+            return
+        if self.paused and self.ends_at is not None and self.ends_at <= now:
+            self.ends_at = None                       # the run ended during the pause
+        self.paused = False
+        if length == 0 or running is False:
+            self.length, self.ends_at = length, None
+        elif length != self.length or self.ends_at is None:
+            self.length, self.ends_at = length, now + length
+
+    def left(self, now: float) -> int | None:
+        """Whole seconds left, rounded up; 0 when not running, None before any report."""
+        if self.length is None:
+            return None
+        if self.ends_at is None:
+            return 0
+        return max(0, math.ceil(self.ends_at - now))
+
+
+def lullaby_running(dps: dict | None) -> bool | None:
+    """Whether the lullaby plays on its timer (DPS 246, 243), for its Countdown.
+
+    None only when 246 is not reported (Countdown then counts from the length
+    alone). Any state but "playing" means nothing plays: 246 reads "stopping"
+    after a pause as after a stop (lullaby_paused tells them apart). A
+    lullaby whose timer is switched off plays until it is stopped, while 245
+    may still hold the length (300 on an SCD951, 01-12-2026): no countdown
+    then.
+    """
+    if (dps or {}).get(DPS_LULLABY_TIMER_SWITCH) is False:
+        return False
+    state = (dps or {}).get(DPS_LULLABY_STATE)
+    if state == "playing":
+        return True
+    if state is None:
+        return None
+    return False
+
+
+def lullaby_paused(dps: dict | None) -> bool:
+    """Whether a lullaby that does not play stands paused (DPS 201 "pause"), for its Countdown.
+
+    246 reads "stopping" after a pause and after a stop alike; 201 tells a
+    pause from Home Assistant apart (01-12-2026): "pause" on both models (an
+    SCD951 stays paused; an SCD923 played again by itself 22 s later, with
+    201 "pause" until then), and the end is kept. Anything else is no pause
+    and clears the end: "stop" after a stop from Home Assistant (both
+    models), and "play" after a stop from the Philips app or the parent unit
+    (both models), during a talk from the app (SCD923: the monitor's timer
+    restarted when the lullaby came back), and when a timer ran out (245
+    then reads 0). A pause from the app or the parent unit was not measured.
+    Over the cloud 201 read "play" in every 30 s poll (both models,
+    01-12-2026; no poll caught a pause), so a pause seen there counts as a
+    stop.
+    Without 201 a "stopping" counts as a stop, as before.
+    """
+    dps = dps or {}
+    return dps.get(DPS_LULLABY_CONTROL) == "pause" and dps.get(DPS_LULLABY_TIMER_SWITCH) is not False
+
+
+def night_light_running(dps: dict | None) -> bool | None:
+    """Whether the night light is on on its timer (DPS 138, 241), for its Countdown.
+
+    None when 138 is not reported (Countdown then counts from the length
+    alone). With its timer switched off the light stays on, while 242 may
+    still hold the length: no countdown then.
+    """
+    if (dps or {}).get(DPS_LIGHT_TIMER_SWITCH) is False:
+        return False
+    on = (dps or {}).get(DPS_NIGHT_LIGHT)
+    return on if isinstance(on, bool) else None
 
 
 def sanitize_rtsp_path(name: str, cam_id: str) -> str:
