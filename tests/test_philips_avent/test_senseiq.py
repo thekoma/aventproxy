@@ -115,6 +115,46 @@ def test_session_end_and_active():
     assert senseiq.is_session_active(None) is False
 
 
+class TestSessionWhileInBed:
+    """DPS 4 moves only when the stage changes; the live status bridges the gaps.
+
+    On an SCD973 the stage sensor went unknown exactly 301 s after the last
+    stage change, with the baby asleep in bed and DPS 3 still pushing ``b``.
+    """
+
+    def _session(self):
+        s = senseiq.decode_sleep_session(DP4_RAW)
+        return s, senseiq.session_end_timestamp(s)
+
+    def test_a_baby_in_bed_since_before_the_last_update_keeps_it_running(self):
+        s, end = self._session()
+        an_hour_later = end + 3600
+        assert senseiq.is_session_active(s, now=an_hour_later, in_bed_since=end - 1800) is True
+
+    def test_without_the_baby_in_bed_it_ends_as_before(self):
+        s, end = self._session()
+        assert senseiq.is_session_active(s, now=end + 3600, in_bed_since=None) is False
+
+    def test_a_baby_put_back_after_it_ended_does_not_revive_it(self):
+        # Last night's session, and the baby put in bed for a nap this afternoon:
+        # the nap is a new session, which the monitor reports as it starts.
+        s, end = self._session()
+        put_back = end + 6 * 3600
+        assert senseiq.is_session_active(s, now=put_back + 60, in_bed_since=put_back) is False
+
+    def test_clock_skew_between_monitor_and_home_assistant_is_tolerated(self):
+        # Home Assistant saw the baby a minute after the monitor's last update,
+        # as its clock runs ahead: the same stretch.
+        s, end = self._session()
+        assert senseiq.is_session_active(s, now=end + 3600, in_bed_since=end + 60) is True
+        late = end + senseiq.SESSION_FUTURE_TOLERANCE_SECONDS + 1
+        assert senseiq.is_session_active(s, now=end + 3600, in_bed_since=late) is False
+
+    def test_a_session_from_the_future_stays_rejected(self):
+        s, end = self._session()
+        assert senseiq.is_session_active(s, now=end - 86400, in_bed_since=end - 90000) is False
+
+
 # Real m.solution.sleep.session.day response captured 2026-09-16 (matches the app:
 # in bed 11h29, asleep 10h32, deep 6h09, light 4h23, awake 55min).
 SLEEP_DAY = [{"dt": 20260916, "totalSd": 41313, "sessions": [{
