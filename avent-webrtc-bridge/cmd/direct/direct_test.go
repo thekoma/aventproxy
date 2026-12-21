@@ -49,6 +49,14 @@ func TestCloudFallbackFlag(t *testing.T) {
 	if _, err := cloudFallbackFlag(cmd); err == nil {
 		t.Error("an unknown --cloud-fallback was taken")
 	}
+	// The direct bridge has no LAN path: without the cloud it has nothing.
+	cmd = NewDirectCmd()
+	if err := cmd.Flags().Set("cloud-fallback", "none"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cloudFallbackFlag(cmd); err == nil {
+		t.Error("--cloud-fallback none was taken by the direct bridge")
+	}
 }
 
 // With --cloud-fallback webrtc_lan, a --lan-ip the rewrite cannot use gets one warning

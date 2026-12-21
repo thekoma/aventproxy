@@ -93,10 +93,11 @@ type RTSPServer struct {
 	status        statusBoard
 	statusServers []*http.Server
 
-	// CloudFallback is CloudFallbackWebRTC (the default, "" too) or
+	// CloudFallback is CloudFallbackWebRTC (the default, "" too),
 	// CloudFallbackWebRTCLAN, which keeps every WebRTC stream (the cloud
-	// fallback and talk on demand) on the local network; see
-	// WebRTCBridge.LANOnly. CameraLANHosts holds each camera's LAN address for
+	// fallback and talk on demand) on the local network (see
+	// WebRTCBridge.LANOnly), or CloudFallbackNone, the LAN only (see
+	// startLANOnly). CameraLANHosts holds each camera's LAN address for
 	// it, also for a camera without LAN credentials. Set both before Start.
 	CloudFallback  string
 	CameraLANHosts map[string]string
@@ -342,7 +343,7 @@ func (s *RTSPServer) Start() error {
 	s.startStatus(hosts)
 	s.running = true
 
-	if s.MobileClient != nil {
+	if s.MobileClient != nil && !s.noCloud() {
 		s.mqttManager = NewMQTTManager(s.MobileClient)
 	}
 
@@ -526,6 +527,14 @@ func (s *RTSPServer) handleConnection(conn net.Conn) {
 		core.Logger.Error().Msgf("Camera not found for path %s", cameraPath)
 		sendRTSPResponse(conn, 404, "Not Found", nil, "")
 		return
+	}
+	if s.noCloud() {
+		probe := &CameraStream{camera: camera, resolution: streamResolution, server: s}
+		if ok, reason := probe.lanEligible(); !ok {
+			core.Logger.Info().Msgf("No stream for camera %s: %s, and the cloud fallback is none", camera.DeviceName, reason)
+			sendRTSPResponse(conn, 404, "Not Found", nil, "")
+			return
+		}
 	}
 
 	core.Logger.Info().Msgf("New RTSP connection for camera: %s (%s)", camera.DeviceName, camera.DeviceID)
@@ -937,6 +946,10 @@ func (cs *CameraStream) startStream(gen uint64) {
 	}
 	cs.mutex.Unlock()
 
+	if cs.server.noCloud() {
+		cs.startLANOnly(gen)
+		return
+	}
 	done, lanWhy := cs.tryLAN(gen)
 	if done || cs.tryIMM(gen, lanWhy) {
 		return

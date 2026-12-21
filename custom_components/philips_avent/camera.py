@@ -16,13 +16,13 @@ from .const import (
     CONF_BRIDGE_HOST,
     CONF_BRIDGE_PORT,
     CONF_SNAPSHOT_INTERVAL,
-    CONF_TALKBACK,
     DEFAULT_BRIDGE_HOST,
     DEFAULT_BRIDGE_PORT,
     DEFAULT_SNAPSHOT_INTERVAL,
     DEFAULT_TALKBACK,
     DOMAIN,
     build_rtsp_url,
+    talkback_enabled,
 )
 from .coordinator import PhilipsAventCoordinator
 from .entity import build_device_info
@@ -67,7 +67,7 @@ async def async_setup_entry(
     data = hass.data[DOMAIN][entry.entry_id]
     bridge_port = entry.options.get(CONF_BRIDGE_PORT, DEFAULT_BRIDGE_PORT)
     bridge_host = entry.options.get(CONF_BRIDGE_HOST, DEFAULT_BRIDGE_HOST)
-    talkback = entry.options.get(CONF_TALKBACK, DEFAULT_TALKBACK)
+    talkback = talkback_enabled(entry.options)
     snapshot_interval = entry.options.get(CONF_SNAPSHOT_INTERVAL, DEFAULT_SNAPSHOT_INTERVAL) * 60
     entities = []
     for cam_id, coordinator in data["coordinators"].items():
