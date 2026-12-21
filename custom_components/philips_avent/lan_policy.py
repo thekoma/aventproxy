@@ -125,9 +125,9 @@ def heartbeat_due(now: float, last_heartbeat: float, interval: float = HEARTBEAT
 def heartbeat_outcome(result: object) -> tuple[bool, dict | None]:
     """What a keep-alive got back: whether the socket lives, and any state pushed in its place.
 
-    tinytuya's `heartbeat(nowait=False)` skips the empty ack and returns the next
-    frame that has a payload, from the same socket the pushes arrive on. A push
-    landing in that window comes back here rather than in the receive loop, and
+    tinytuya's `heartbeat(nowait=False)` returns the first frame that arrives
+    (`lan._sent_once`), from the same socket the pushes arrive on. A push
+    landing before the ack comes back here rather than in the receive loop, and
     dropping it lost about half of a run of alarms on an SCD973/26 (fork
     8c4fc03), so the caller publishes it. A heartbeat the camera did not answer
     (`device_answered`: no connection, a timeout or a refused handshake) is a

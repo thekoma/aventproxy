@@ -31,6 +31,10 @@ class FakeDevice:
         self.heartbeat_result = None
         self.status_result = None
         self.status_calls = 0
+        # tinytuya's defaults; an open socket stands in as any object.
+        self.socket = object()
+        self.socketRetryLimit = 5
+        self.heartbeat_limits: list[int] = []
         FakeDevice.instances.append(self)
 
     def set_socketPersistent(self, value):
@@ -40,6 +44,9 @@ class FakeDevice:
         pass
 
     def heartbeat(self, nowait=True):
+        self.heartbeat_limits.append(self.socketRetryLimit)
+        if isinstance(self.heartbeat_result, Exception):
+            raise self.heartbeat_result
         return self.heartbeat_result
 
     def status(self):
@@ -205,6 +212,31 @@ class TestKeepAlive:
         client._device = FakeDevice("dev", "10.0.0.7", "key")
         client._device.heartbeat_result = {"Error": "Network Error", "Err": "905"}
         assert client._send_heartbeat() == (False, None)
+
+    def test_the_keep_alive_goes_out_once(self, lan):
+        # tinytuya re-sends after every socket timeout, up to socketRetryLimit
+        # times on a new socket: a silent monitor took 30 s to notice.
+        client = make_client(lan)
+        device = client._device = FakeDevice("dev", "10.0.0.7", "key")
+        client._send_heartbeat()
+        assert device.heartbeat_limits == [0]
+        assert device.socketRetryLimit == 5
+
+    def test_the_limit_comes_back_after_a_failure(self, lan):
+        client = make_client(lan)
+        device = client._device = FakeDevice("dev", "10.0.0.7", "key")
+        device.heartbeat_result = OSError("reset")
+        assert client._send_heartbeat() == (False, None)
+        assert device.heartbeat_limits == [0]
+        assert device.socketRetryLimit == 5
+
+    def test_without_a_socket_tinytuya_may_still_open_one(self, lan):
+        # At a limit of 0 tinytuya's _get_socket makes no connect attempt.
+        client = make_client(lan)
+        device = client._device = FakeDevice("dev", "10.0.0.7", "key")
+        device.socket = None
+        client._send_heartbeat()
+        assert device.heartbeat_limits == [5]
 
 
 class TestBaseline:
