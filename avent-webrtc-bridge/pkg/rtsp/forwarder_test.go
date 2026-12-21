@@ -120,7 +120,10 @@ func collect(t *testing.T, conn net.Conn, n int) (wait func() []*rtp.Packet) {
 	}
 }
 
-func TestForwardVideoInjectsParameterSetsInOrder(t *testing.T) {
+// The monitors send an SPS and a PPS ahead of every IDR. Those reach the
+// clients once, with nothing injected: a repeated pair in one access unit
+// reached VideoToolbox as picture data and left iOS with a black picture.
+func TestCameraParameterSetsAreNotRepeated(t *testing.T) {
 	server, client := net.Pipe()
 	defer server.Close()
 	defer client.Close()
@@ -138,7 +141,7 @@ func TestForwardVideoInjectsParameterSetsInOrder(t *testing.T) {
 		{Header: rtp.Header{SequenceNumber: 14, Marker: true}, Payload: []byte{0x7c, 0x45}},
 	}
 
-	wait := collect(t, client, 7)
+	wait := collect(t, client, 5)
 	for i, p := range send {
 		if i == 3 {
 			time.Sleep(20 * time.Millisecond)
@@ -147,25 +150,174 @@ func TestForwardVideoInjectsParameterSetsInOrder(t *testing.T) {
 	}
 	got := wait()
 
-	wantSeq := []uint16{10, 11, 12, 13, 14, 15, 16}
-	for i, p := range got {
-		if p.SequenceNumber != wantSeq[i] {
-			t.Errorf("packet %d: seq %d, want %d", i, p.SequenceNumber, wantSeq[i])
+	for i, want := range []byte{7, 8, 5, 28, 28} {
+		if got[i].Payload[0]&0x1f != want {
+			t.Errorf("packet %d is NAL type %d, want %d", i, got[i].Payload[0]&0x1f, want)
+		}
+		if got[i].SequenceNumber != uint16(10+i) {
+			t.Errorf("packet %d: seq %d, want %d", i, got[i].SequenceNumber, 10+i)
 		}
 	}
-	// Packets 0-4 are one access unit (SPS, PPS, injected SPS/PPS, IDR), 5-6 the next frame.
-	for i := 1; i <= 4; i++ {
+	// Packets 0-2 are one access unit, 3-4 the next frame.
+	for i := 1; i <= 2; i++ {
 		if got[i].Timestamp != got[0].Timestamp {
 			t.Errorf("packet %d: ts %d, want %d like the rest of its frame", i, got[i].Timestamp, got[0].Timestamp)
 		}
 	}
-	if got[5].Timestamp != got[6].Timestamp || int32(got[5].Timestamp-got[0].Timestamp) <= 0 {
-		t.Errorf("second frame ts %d/%d, want equal and after %d", got[5].Timestamp, got[6].Timestamp, got[0].Timestamp)
+	if got[3].Timestamp != got[4].Timestamp || int32(got[3].Timestamp-got[0].Timestamp) <= 0 {
+		t.Errorf("second frame ts %d/%d, want equal and after %d", got[3].Timestamp, got[4].Timestamp, got[0].Timestamp)
 	}
-	for _, i := range []int{2, 3} {
+}
+
+// The monitors mark the SPS and the PPS ahead of an IDR, which gives them
+// timestamps of their own: they still count as the IDR's, and nothing is
+// injected (a repeated pair left iOS with a black picture).
+func TestMarkedCameraParameterSetsAreNotRepeated(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+
+	rf := NewRTPForwarder()
+	if err := rf.AddTCPClient("s1", server, 0, 2, 4); err != nil {
+		t.Fatal(err)
+	}
+	wait := collect(t, client, 3)
+	rf.ForwardVideoPacket(&rtp.Packet{Header: rtp.Header{SequenceNumber: 1, Marker: true}, Payload: []byte{0x67, 0x4d}}) // SPS
+	rf.ForwardVideoPacket(&rtp.Packet{Header: rtp.Header{SequenceNumber: 2, Marker: true}, Payload: []byte{0x68, 0xee}}) // PPS
+	rf.ForwardVideoPacket(&rtp.Packet{Header: rtp.Header{SequenceNumber: 3, Marker: true}, Payload: []byte{0x65, 0x88}}) // IDR
+	got := wait()
+	for i, want := range []byte{7, 8, 5} {
+		if got[i].Payload[0]&0x1f != want || got[i].SequenceNumber != uint16(i+1) {
+			t.Errorf("packet %d: NAL type %d seq %d, want type %d seq %d",
+				i, got[i].Payload[0]&0x1f, got[i].SequenceNumber, want, i+1)
+		}
+	}
+}
+
+// An IDR that follows coded pictures without new parameter sets gets the
+// cached ones ahead of it, in its frame, with sequence numbers of their own;
+// the rest of the stream follows them without a gap.
+func TestForwardVideoInjectsParameterSetsInOrder(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+
+	rf := NewRTPForwarder()
+	if err := rf.AddTCPClient("s1", server, 0, 2, 4); err != nil {
+		t.Fatalf("add client: %v", err)
+	}
+
+	send := []*rtp.Packet{
+		{Header: rtp.Header{SequenceNumber: 10}, Payload: []byte{0x67, 0x42}},               // SPS
+		{Header: rtp.Header{SequenceNumber: 11}, Payload: []byte{0x68, 0xce}},               // PPS
+		{Header: rtp.Header{SequenceNumber: 12, Marker: true}, Payload: []byte{0x65, 0x88}}, // IDR
+		{Header: rtp.Header{SequenceNumber: 13, Marker: true}, Payload: []byte{0x41, 0x9a}}, // P-frame
+		{Header: rtp.Header{SequenceNumber: 14, Marker: true}, Payload: []byte{0x65, 0x99}}, // IDR alone
+		{Header: rtp.Header{SequenceNumber: 15, Marker: true}, Payload: []byte{0x41, 0x9b}}, // P-frame
+	}
+
+	wait := collect(t, client, 8)
+	for i, p := range send {
+		if i >= 3 {
+			time.Sleep(20 * time.Millisecond)
+		}
+		rf.ForwardVideoPacket(p)
+	}
+	got := wait()
+
+	for i, want := range []byte{7, 8, 5, 1, 7, 8, 5, 1} {
+		if got[i].Payload[0]&0x1f != want {
+			t.Errorf("packet %d is NAL type %d, want %d", i, got[i].Payload[0]&0x1f, want)
+		}
+		if got[i].SequenceNumber != uint16(10+i) {
+			t.Errorf("packet %d: seq %d, want %d", i, got[i].SequenceNumber, 10+i)
+		}
+	}
+	// Packets 4-6 are the second IDR's access unit (injected SPS/PPS, IDR).
+	for i := 4; i <= 5; i++ {
+		if got[i].Timestamp != got[6].Timestamp {
+			t.Errorf("injected packet %d: ts %d, want the IDR's %d", i, got[i].Timestamp, got[6].Timestamp)
+		}
 		if got[i].Marker {
 			t.Errorf("injected packet %d has the marker bit set", i)
 		}
+		if string(got[i].Payload) != string(got[i-4].Payload) {
+			t.Errorf("injected packet %d carries %x, want the cached %x", i, got[i].Payload, got[i-4].Payload)
+		}
+	}
+	if int32(got[6].Timestamp-got[3].Timestamp) <= 0 {
+		t.Errorf("IDR ts %d, want after the P-frame's %d", got[6].Timestamp, got[3].Timestamp)
+	}
+}
+
+// Parameter sets cached from an STAP-A are injected once each, as single NAL
+// units, not as the STAP-A twice.
+func TestParameterSetsFromSTAPAreInjectedAsNALUnits(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+
+	rf := NewRTPForwarder()
+	rf.ForwardVideoPacket(&rtp.Packet{Header: rtp.Header{SequenceNumber: 1, Marker: true},
+		Payload: []byte{0x18, 0x00, 0x02, 0x67, 0x42, 0x00, 0x02, 0x68, 0xce}}) // STAP-A SPS+PPS, before anyone watches
+	if err := rf.AddTCPClient("s1", server, 0, 2, 4); err != nil {
+		t.Fatal(err)
+	}
+	wait := collect(t, client, 3)
+	rf.ForwardVideoPacket(&rtp.Packet{Header: rtp.Header{SequenceNumber: 2, Marker: true}, Payload: []byte{0x65, 0x88}}) // IDR
+	got := wait()
+	for i, want := range [][]byte{{0x67, 0x42}, {0x68, 0xce}, {0x65, 0x88}} {
+		if string(got[i].Payload) != string(want) {
+			t.Errorf("packet %d carries %x, want %x", i, got[i].Payload, want)
+		}
+	}
+}
+
+// An IDR in several slices gets the cached parameter sets once, ahead of
+// its first slice.
+func TestMultiSliceIDRGetsParameterSetsOnce(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+
+	rf := NewRTPForwarder()
+	rf.ForwardVideoPacket(&rtp.Packet{Header: rtp.Header{SequenceNumber: 1}, Payload: []byte{0x67, 0x42}})               // SPS
+	rf.ForwardVideoPacket(&rtp.Packet{Header: rtp.Header{SequenceNumber: 2, Marker: true}, Payload: []byte{0x68, 0xce}}) // PPS
+	time.Sleep(20 * time.Millisecond)
+	if err := rf.AddTCPClient("s1", server, 0, 2, 4); err != nil {
+		t.Fatal(err)
+	}
+
+	wait := collect(t, client, 4)
+	rf.ForwardVideoPacket(&rtp.Packet{Header: rtp.Header{SequenceNumber: 3}, Payload: []byte{0x65, 0x88}})               // IDR slice 1
+	rf.ForwardVideoPacket(&rtp.Packet{Header: rtp.Header{SequenceNumber: 4, Marker: true}, Payload: []byte{0x65, 0x99}}) // IDR slice 2
+	got := wait()
+	for i, want := range []byte{7, 8, 5, 5} {
+		if got[i].Payload[0]&0x1f != want {
+			t.Errorf("packet %d is NAL type %d, want %d", i, got[i].Payload[0]&0x1f, want)
+		}
+	}
+}
+
+// Parameter sets in an STAP-A count as sent: nothing is injected after them.
+func TestParameterSetsInSTAPAreNotRepeated(t *testing.T) {
+	server, client := net.Pipe()
+	defer server.Close()
+	defer client.Close()
+
+	rf := NewRTPForwarder()
+	if err := rf.AddTCPClient("s1", server, 0, 2, 4); err != nil {
+		t.Fatal(err)
+	}
+	wait := collect(t, client, 2)
+	rf.ForwardVideoPacket(&rtp.Packet{Header: rtp.Header{SequenceNumber: 1}, Payload: []byte{0x18, 0x00, 0x02, 0x67, 0x42, 0x00, 0x02, 0x68, 0xce}}) // STAP-A SPS+PPS
+	rf.ForwardVideoPacket(&rtp.Packet{Header: rtp.Header{SequenceNumber: 2, Marker: true}, Payload: []byte{0x65, 0x88}})                             // IDR
+	got := wait()
+	if got[0].Payload[0]&0x1f != 24 || got[1].Payload[0]&0x1f != 5 {
+		t.Fatalf("got NAL types %d, %d, want 24, 5", got[0].Payload[0]&0x1f, got[1].Payload[0]&0x1f)
+	}
+	if got[1].SequenceNumber != 2 {
+		t.Fatalf("IDR seq %d, want 2: nothing injected", got[1].SequenceNumber)
 	}
 }
 

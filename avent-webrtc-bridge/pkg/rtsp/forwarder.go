@@ -32,9 +32,9 @@ type RTPForwarder struct {
 	firstVideoPacket bool
 	firstAudioPacket bool
 
-	// H264 SPS/PPS cache for parameter set injection
-	spsPacket *rtp.Packet
-	ppsPacket *rtp.Packet
+	// The source's last SPS and PPS (NAL units), injected ahead of an IDR
+	// that comes without them and announced in the SDP (paramsets.go).
+	spsNAL, ppsNAL []byte
 
 	// Timestamp rebasing. The camera sends one constant RTP timestamp, so
 	// video timestamps come from the wall clock, one per frame (every packet
@@ -45,6 +45,12 @@ type RTPForwarder struct {
 	// Packets injected into the video stream (cached SPS/PPS) shift the
 	// sequence numbers of everything after them.
 	videoSeqOffset uint16
+
+	// Whether an SPS and a PPS reached the clients since the last slice of
+	// a coded picture that was not an IDR: an IDR then has its parameter
+	// sets, and cached ones are injected ahead of it only when it has not.
+	sentSPS bool
+	sentPPS bool
 
 	// The camera's Wi-Fi link swaps adjacent packets; restore order before
 	// frames are stamped and forwarded.
@@ -76,6 +82,14 @@ type RTPForwarder struct {
 	aacStarting bool
 	// aacALaw is the G.711 law of the encoder running or starting.
 	aacALaw bool
+
+	// Keyframe requests for clients that start playing (keyframe.go).
+	// keyframeRequester asks the source for one; see SetKeyframeRequester.
+	keyframeRequester func()
+	keyframeWanted    bool      // a client started playing and no IDR came since
+	keyframeAskedAt   time.Time // when the last request went out
+	keyframeAsks      int       // requests made for the current wait
+	keyframeGaveUp    bool      // the current wait used its requests, and said so
 }
 
 // aacRetryAfter is the wait after the given number of encoder failures in a
@@ -139,6 +153,11 @@ type RTPClient struct {
 	// failing is set while sends to this client fail with an error that is
 	// not a dead client's, so that streak is logged once, not per packet.
 	failing bool
+
+	// keyframeWaitSince is when the client started playing, until the first
+	// IDR after it; zero otherwise. Only for the log line that says how long
+	// the client waited for a picture.
+	keyframeWaitSince time.Time
 }
 
 func NewRTPForwarder() *RTPForwarder {
@@ -271,8 +290,9 @@ func (rf *RTPForwarder) Play(sessionID string) bool {
 	rf.mutex.Lock()
 	defer rf.mutex.Unlock()
 	client, ok := rf.clients[sessionID]
-	if ok {
+	if ok && !client.playing {
 		client.playing = true
+		rf.clientStartedLocked(client, time.Now())
 	}
 	return ok
 }
@@ -299,7 +319,10 @@ func (rf *RTPForwarder) AddTCPClientTracks(sessionID string, conn net.Conn, vide
 		existingClient.backAudioRTPChannel = backAudioRTPChannel
 		existingClient.noVideo, existingClient.noAudio = !video, !audio
 		existingClient.lastActivity = time.Now()
-		existingClient.playing = true
+		if !existingClient.playing {
+			existingClient.playing = true
+			rf.clientStartedLocked(existingClient, existingClient.lastActivity)
+		}
 		return nil
 	}
 
@@ -318,6 +341,7 @@ func (rf *RTPForwarder) AddTCPClientTracks(sessionID string, conn net.Conn, vide
 	}
 
 	rf.clients[sessionID] = client
+	rf.clientStartedLocked(client, client.lastActivity)
 
 	core.Logger.Trace().Msgf("Added TCP RTP client %s (video channel:%d, audio channel:%d, back audio channel:%d)",
 		sessionID, videoRTPChannel, audioRTPChannel, backAudioRTPChannel)
@@ -707,29 +731,17 @@ func (rf *RTPForwarder) getNALType(packet *rtp.Packet) byte {
 	return nalType
 }
 
+// cacheSTAP keeps the SPS and PPS an STAP-A (type 24) aggregates.
 func (rf *RTPForwarder) cacheSTAP(packet *rtp.Packet) {
-	// STAP-A (type 24): contains multiple NAL units including SPS/PPS
 	payload := packet.Payload[1:] // skip STAP-A header byte
 	for len(payload) > 2 {
 		nalSize := int(payload[0])<<8 | int(payload[1])
 		payload = payload[2:]
-		if nalSize > len(payload) {
+		if nalSize == 0 || nalSize > len(payload) {
 			break
 		}
-		nalType := payload[0] & 0x1F
-		if nalType == 7 || nalType == 8 {
-			rf.cacheNAL(packet, nalType)
-		}
+		rf.noteParameterSetLocked(payload[0]&0x1F, payload[:nalSize])
 		payload = payload[nalSize:]
-	}
-}
-
-func (rf *RTPForwarder) cacheNAL(packet *rtp.Packet, nalType byte) {
-	switch nalType {
-	case 7:
-		rf.spsPacket = packet.Clone()
-	case 8:
-		rf.ppsPacket = packet.Clone()
 	}
 }
 
@@ -789,10 +801,8 @@ func (rf *RTPForwarder) forwardOrderedVideo(packet *rtp.Packet) {
 
 	// Cache SPS (7), PPS (8), and STAP-A (24) which may contain both
 	switch nalType {
-	case 7:
-		rf.spsPacket = packet.Clone()
-	case 8:
-		rf.ppsPacket = packet.Clone()
+	case 7, 8:
+		rf.noteParameterSetLocked(nalType, packet.Payload)
 	case 24:
 		rf.cacheSTAP(packet)
 	}
@@ -800,20 +810,44 @@ func (rf *RTPForwarder) forwardOrderedVideo(packet *rtp.Packet) {
 	if len(rf.clients) == 0 {
 		return
 	}
+	rf.noteVideoLocked(packet, nalType, time.Now())
 
-	// Before IDR keyframe (5), inject cached SPS/PPS. They belong to the
-	// IDR's access unit, so they take its timestamp and get their own
-	// sequence numbers instead of replaying the stale cached ones.
-	if nalType == 5 && rf.spsPacket != nil && rf.ppsPacket != nil {
-		for _, cached := range []*rtp.Packet{rf.spsPacket, rf.ppsPacket} {
-			injected := cached.Clone()
-			injected.Timestamp = packet.Timestamp
-			injected.SequenceNumber = packet.SequenceNumber
+	switch nalType {
+	case 1: // a slice of a picture that is not an IDR: the parameter sets sent so far precede it
+		rf.sentSPS, rf.sentPPS = false, false
+	case 7:
+		rf.sentSPS = true
+	case 8:
+		rf.sentPPS = true
+	case 24:
+		rf.sentSPS = rf.sentSPS || stapCarries(packet, 7)
+		rf.sentPPS = rf.sentPPS || stapCarries(packet, 8)
+	}
+
+	// An IDR (5) that has not had an SPS and a PPS since the last coded
+	// picture gets the cached ones ahead of it, for a viewer that joined since
+	// they last came. They belong to the IDR's access unit, so they take its
+	// timestamp and get their own sequence numbers. Never a second copy: the
+	// monitors send both ahead of every IDR, and Apple's WebRTC decoder takes
+	// the SPS and PPS that open an access unit as its parameter sets and the
+	// rest as picture data (nalu_rewriter.cc in WebKit), so the repeated pair
+	// reached VideoToolbox as part of the picture, which refused every IDR: a
+	// black picture in Safari and the Home Assistant app on iOS, with the video
+	// flowing. Whether they came is not told by the timestamp: the monitors
+	// mark the SPS and the PPS, which the frame clock takes as the end of a
+	// frame, so they get timestamps of their own. An IDR in several slices
+	// gets them once.
+	if nalType == 5 && !(rf.sentSPS && rf.sentPPS) && rf.spsNAL != nil && rf.ppsNAL != nil {
+		core.Logger.Trace().Msg("Injecting the cached SPS and PPS ahead of an IDR that came without them")
+		for _, nal := range [][]byte{rf.spsNAL, rf.ppsNAL} {
+			injected := &rtp.Packet{Header: packet.Header, Payload: append([]byte(nil), nal...)}
 			injected.Marker = false
+			injected.Extension, injected.Extensions = false, nil
 			rf.forwardVideoData(injected)
 			packet.SequenceNumber++
 			rf.videoSeqOffset++
 		}
+		rf.sentSPS, rf.sentPPS = true, true
 	}
 
 	rf.forwardVideoData(packet)
@@ -867,8 +901,10 @@ func (rf *RTPForwarder) Stop() {
 		delete(rf.clients, sessionID)
 	}
 	rf.stopAACIfUnusedLocked()
-	// No client survives a stop, so the clocks may start over too.
+	// No client survives a stop, so the clocks may start over too, and no
+	// one waits for a keyframe any more.
 	rf.resetSourceLocked()
+	rf.keyframeWanted = false
 	rf.videoTs, rf.audioTs = frameClock{}, audioClock{}
 
 	core.Logger.Trace().Msg("RTPForwarder stopped and all clients cleared")
@@ -889,9 +925,15 @@ func (rf *RTPForwarder) ResetMedia() {
 func (rf *RTPForwarder) resetSourceLocked() {
 	rf.firstVideoPacket = true
 	rf.firstAudioPacket = true
-	rf.spsPacket, rf.ppsPacket = nil, nil
+	rf.spsNAL, rf.ppsNAL = nil, nil
 	rf.videoSeqOffset = 0
+	rf.sentSPS, rf.sentPPS = false, false
 	rf.resetVideoOrderLocked()
+	// Requests made of the old source say nothing about the next one: a
+	// client still waiting has the next source asked afresh.
+	rf.keyframeAskedAt = time.Time{}
+	rf.keyframeAsks = 0
+	rf.keyframeGaveUp = false
 }
 
 // ResetVideoOrder forgets the packets held for reordering, for a new session

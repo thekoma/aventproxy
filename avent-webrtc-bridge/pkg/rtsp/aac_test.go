@@ -77,7 +77,7 @@ func TestAACClockCountsFramesAndCatchesUpAfterAPause(t *testing.T) {
 
 func TestSDPPutsAACBeforeG711(t *testing.T) {
 	s := &RTSPServer{}
-	sdp := s.generateSDP(&storage.CameraInfo{}, "rtsp://h/cam", true)
+	sdp := s.generateSDP(&storage.CameraInfo{}, "rtsp://h/cam", parameterSets{}, true)
 	aac := strings.Index(sdp, "MPEG4-GENERIC/16000/1")
 	pcmu := strings.Index(sdp, "PCMU/8000")
 	if aac < 0 || pcmu < 0 || aac > pcmu {
@@ -87,7 +87,7 @@ func TestSDPPutsAACBeforeG711(t *testing.T) {
 		t.Fatalf("AAC track incomplete:\n%s", sdp)
 	}
 
-	if sdp := s.generateSDP(&storage.CameraInfo{}, "rtsp://h/cam", false); strings.Contains(sdp, "MPEG4-GENERIC") {
+	if sdp := s.generateSDP(&storage.CameraInfo{}, "rtsp://h/cam", parameterSets{}, false); strings.Contains(sdp, "MPEG4-GENERIC") {
 		t.Fatalf("AAC offered unasked:\n%s", sdp)
 	}
 }

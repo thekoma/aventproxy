@@ -494,7 +494,7 @@ func TestFallbackForgetsTheLANAttemptsMedia(t *testing.T) {
 		t.Fatal("the cloud did not take over")
 	}
 	cs.forwarder.mutex.RLock()
-	sps := cs.forwarder.spsPacket
+	sps := cs.forwarder.spsNAL
 	cs.forwarder.mutex.RUnlock()
 	if sps != nil {
 		t.Fatal("the cloud stream inherited the failed LAN attempt's SPS")
