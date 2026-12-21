@@ -26,6 +26,8 @@ Home Assistant integration for Philips Avent SCD973/SCD923 baby monitors, provid
 | 🏃 Motion Detected | Binary Sensor | Fires when motion is detected (auto-clears after 30s) |
 | 🔊 Sound Detected | Binary Sensor | Fires when sound is detected (auto-clears after 30s) |
 | 🔒 Privacy Mode | Switch | Camera on/off |
+| ⏳ Lullaby time left, Night light time left | Sensor | Time left on the monitor's timer, counted down in Home Assistant |
+| 🛰️ Stream path | Sensor (diagnostic, off by default) | Which way the stream runs: `local`, `imm`, `webrtc` or `idle` |
 | 🌡️ Temperature alert | Switch + Numbers (configuration) | On/off for both limits + the lower and upper limit, 0-40 °C, once the monitor reports them (the alarm is a Tuya cloud message, not an entity) |
 
 The video travels over your local network whenever the bridge can reach the monitor directly. On monitors that allow it, the signalling that starts a stream stays local too, so no cloud call is needed. See [Local streaming](#local-streaming) below.
@@ -46,11 +48,11 @@ The integration is model-agnostic (it talks to the Tuya cloud API generically), 
 | SCD643/26 | ✅ Working |
 | SCD971 | ✅ Working |
 | SCD921 | ⚠️ Partial: video works but is intermittent; motion/sound detection and WiFi signal behave inconsistently ([#40](https://github.com/thekoma/aventproxy/issues/40)) |
-| SCD860 | ❓ Requested, not yet confirmed ([#59](https://github.com/thekoma/aventproxy/issues/59)) |
+| SCD860 | ❓ Requested; sound alerts are mapped since 2026.12.0-rc1, awaiting confirmation ([#59](https://github.com/thekoma/aventproxy/issues/59)) |
 
 Motion and sound alerts do not travel the same way on every monitor. Some report them on DPS 250 and 141, such as an SCD973 on firmware 1.4.0. Others use a timestamped alarm record on DPS 212 instead: the SCD951, the SCD953, and the SCD973/26 in Leonard Pitzu's fork. The choice follows the firmware, not the model, so the integration reads both on every monitor. Both shapes are handled since 2026.8.0. If your monitor raises an alert the app notifies you about and Home Assistant stays quiet, the log now names the alert Tuya sent, which usually turns the fix into one line.
 
-LAN streaming has only been tested on an SCD973/26.
+LAN streaming has been tried on an SCD973/26 (3.5 and 3.3), an SCD951 (3.4) and an SCD923 (3.3).
 
 Got a model that isn't listed, or one that misbehaves? A [diagnostics dump](docs/reporting-issues.md) is the fastest way to get it mapped.
 
@@ -116,13 +118,15 @@ The integration discovers your cameras automatically and creates all entities. T
 
 The country matters: a Philips/Tuya account lives in one regional server, and the session from one is not valid on another. Getting it wrong shows up as a login that fails right after you type the verification code.
 
-### Running the bridge outside Home Assistant
+### Audio and snapshots
 
 Two-way audio is off by default. Asking the camera for it makes the monitor stop a playing lullaby and restart it from the beginning when you close the stream, so listening does not imply talking. If a client of yours really talks back through the RTSP stream, turn on **Two-way audio (talkback)** under Configure. Home Assistant 2026.11 can be that client: with talkback on, the camera tells it that it takes audio, and the camera dialog shows a microphone once the two-way audio preview is on under Settings → System → Labs (it needs HTTPS and a WebRTC stream). With `talkback_mode: on_demand`, the add-on's default, the monitor is asked for two-way audio only while someone talks, so the lullaby pauses only then (see the add-on's changelog). On some monitors a stream pauses a playing lullaby even with two-way audio off ([#72](https://github.com/thekoma/aventproxy/issues/72)). On an SCD973 the cause turned out to be the webrtc session itself: the monitor treats it as the app talking. The add-on's `cloud_transport: imm` option avoids it there (see [imm over cloud signalling](#imm-over-cloud-signalling-experimental)). The Dev card's `speaker_off` option, described in its changelog, did not help.
 
 Each camera picture (a dashboard card, `camera.snapshot`) is pulled through the bridge, and each pull can start the monitor's stream (when none runs on the bridge) for about half a minute. To pull at most once every few minutes and reuse the last picture in between, set **Snapshot interval** under Configure (in minutes; 0, the default, pulls a new picture for every request). With an interval set, the picture comes from Home Assistant's stream while one runs.
 
 **Two-way audio over the LAN** (`lan_talk` in the bridge config), also under Configure and off by default, lets a talk use the stream's own LAN or imm session, the way the Philips app talks, instead of opening a webrtc session through the cloud for each talk. It applies with **Two-way audio (talkback)** on and the add-on's `talkback_mode: on_demand`, its default; the bridge config gets the key only when both options are on. The bridge opens the monitor's speaker with the app's command on the running session and sends the audio there as 16 kHz PCM, or G.711 μ-law to a monitor that reports 8 kHz. A stream on webrtc, a session that cannot talk yet, and one a talk already failed on keep the webrtc session for the talk, as without the option. Tried on an SCD923 (protocol 3.3) and an SCD951 (3.4) with test tones sent straight over the LAN session, which were heard in the room on both, and on the SCD951 through the bridge with go2rtc sending a file to the backchannel; a talk from Home Assistant's own dialog has not been tried yet. Needs the bridge 2026.12.0 or later; an older bridge ignores it.
+
+### Running the bridge outside Home Assistant
 
 If you don't run the add-on but host the bridge yourself, in its own container or on another machine, tell the integration where to find it: **Settings → Integrations → Philips Avent → Configure → Bridge host**. It defaults to `localhost`, which is only correct when the bridge shares the network with Home Assistant. A wrong host makes the camera entity flap between `Unavailable` and `Idle`, because Home Assistant marks a camera unavailable while its stream cannot be opened.
 
@@ -214,7 +218,7 @@ The integration uses the same Tuya Mobile SDK API as the official Philips Avent 
 │                              │
 │  ┌────────────────────────┐  │
 │  │  Bridge Add-on         │  │   Camera
-│  │  (WebRTC → RTSP)       │◄─┼──► via STUN/TURN
+│  │  (WebRTC → RTSP)       │◄─┼──► LAN, or WebRTC via Tuya
 │  │  :38554                │  │   (1080p H.264)
 │  └────────────────────────┘  │
 │                              │
@@ -245,7 +249,7 @@ To see which way a camera streams, enable its **Stream path** sensor (a diagnost
 
 The **LAN streaming** option in the integration options is on by default. Turn it off if a stream stopped working after an update, and open an issue with your monitor model and the bridge log. While it is off, the bridge config holds no local key or P2P password.
 
-**Cloud fallback** (`cloud_fallback` in the bridge config), also under Configure, picks what a stream uses when it does not take the LAN path. `webrtc`, the default, is the webrtc session as before; the bridge config gets the key only for another value. `webrtc_lan` (**WebRTC over the LAN only**) keeps the webrtc session's media on your network as a rule rather than by luck. The bridge then ignores the STUN and TURN servers Tuya hands out, so it offers only its own LAN addresses and never allocates a relay, and it uses only the camera's host (and peer-reflexive) candidates on a private address (RFC 1918, link-local, IPv6 ULA `fc00::/7`): server-reflexive and relay candidates are dropped from the answer and from trickled candidates, and the ICE agent ignores connectivity checks from any public address. A UDP host candidate on a public IPv4 address or an mDNS name is kept on the camera's LAN address instead, when the integration knows it, and so is a server-reflexive one whose base is that address. The offer and answer still go through Tuya's MQTT broker, and webrtc cannot connect when the camera is on another network than the bridge. It applies to every webrtc session: the fallback from the LAN or imm, `/sd` streams, and a talk on demand. It does not change imm, which has its own candidate rules (below). Needs the bridge 2026.12.0 or later; an older bridge ignores it.
+**Cloud fallback** (`cloud_fallback` in the bridge config), also under Configure, picks what a stream uses when it does not take the LAN path. `webrtc`, the default, is the webrtc session as before; the bridge config gets the key only for another value. `webrtc_lan` (**WebRTC over the LAN only**) keeps the webrtc session's media on your network as a rule rather than by luck. The bridge then ignores the STUN and TURN servers Tuya hands out, so it offers only its own LAN addresses and never allocates a relay, and it uses only the camera's host (and peer-reflexive) candidates on a private address (RFC 1918, link-local, IPv6 ULA `fc00::/7`): server-reflexive and relay candidates are dropped from the answer and from trickled candidates, and the ICE agent ignores connectivity checks from any public address. A UDP host candidate on a public IPv4 address or an mDNS name is kept on the camera's LAN address instead, when the integration knows it, and so is a server-reflexive one whose base is that address. The offer and answer still go through Tuya's MQTT broker, and webrtc cannot connect when the camera is on another network than the bridge. It applies to every webrtc session: the fallback from the LAN or imm, `/sd` streams, and a talk on demand. It does not change imm, which has its own candidate rules (below). Whether a stream tries imm before the webrtc session is the add-on's `cloud_transport` option, also below; with `none`, neither opens. Needs the bridge 2026.12.0 or later; an older bridge ignores it.
 
 `none` (**None (LAN only)**) leaves the cloud out of streaming: a stream takes the LAN path or none, with no webrtc and no imm session. A camera that cannot stream over the LAN (the conditions above) and every `/sd` path answer 404. A start that fails, or a LAN stream that dies, closes its clients, and the LAN cool-down does not apply: the next start tries the LAN again, so a monitor whose LAN start never works is tried again on every request. There is no talkback, since it rides a cloud session: the options form refuses `none` with two-way audio on, and a bridge config that has both (an older or hand-written one) gets no talkback from the bridge either. The bridge then makes no contact with the cloud at all: no account check at start and no MQTT connection. The integration itself still uses Tuya's cloud API as with the other values: at every start for each camera's P2P password, and while it runs for the monitor's state (paused while a LAN session on protocol 3.4 or later pushes the monitor's alarms), its Wi-Fi signal at most every 5 minutes, a SenseIQ monitor's sleep summary, and a command the LAN session could not deliver. It does not change what the monitors themselves send to Tuya. The options form also refuses `none` with LAN streaming off. Like `webrtc_lan`, it needs the bridge named above; an older bridge ignores it and also keeps its MQTT connection.
 
@@ -255,7 +259,7 @@ Home Assistant's own player (HLS) keeps only AAC or MP3 sound, and the monitors 
 
 #### imm over cloud signalling (experimental)
 
-The add-on has a `cloud_transport` option for streams that do not take the LAN, such as every stream from a 3.3 monitor. `webrtc`, the default, is the cloud session the bridge has always used. With `imm`, the bridge first tries the Philips app's own transport (imm, AES/KCP) with cloud signalling: the offer and answer go through Tuya's broker and the media takes the LAN path's code. The offer goes to Tuya's media relay first. If the monitor does not answer within 3 seconds, the bridge also sends it the way the app does, on the monitor's own MQTT channel, over a separate connection. That connection is shared by your cameras, opened the first time a camera needs it, and stays open as long as a session uses it. It may help with a lullaby that pauses when you open the stream ([#72](https://github.com/thekoma/aventproxy/issues/72)), and with monitors that send no video over webrtc ([#59](https://github.com/thekoma/aventproxy/issues/59)). On an SCD973 on firmware 1.4.0 (protocol 3.3), the monitor answered through the media relay and the stream came up in under a second; a playing lullaby kept playing, where the webrtc session stopped it. No other model has tried it yet.
+The add-on has a `cloud_transport` option for streams that do not take the LAN, such as every stream from a 3.3 monitor. `webrtc`, the default, is the cloud session the bridge has always used. With `imm`, the bridge first tries the Philips app's own transport (imm, AES/KCP) with cloud signalling: the offer and answer go through Tuya's broker and the media takes the LAN path's code. The offer goes to Tuya's media relay first. If the monitor does not answer within 3 seconds, the bridge also sends it the way the app does, on the monitor's own MQTT channel, over a separate connection. That connection is shared by your cameras, opened the first time a camera needs it, and stays open as long as a session uses it. It may help with a lullaby that pauses when you open the stream ([#72](https://github.com/thekoma/aventproxy/issues/72)), and with monitors that send no video over webrtc ([#59](https://github.com/thekoma/aventproxy/issues/59)). On an SCD973 on firmware 1.4.0 (protocol 3.3), the monitor answered through the media relay and the stream came up in under a second; a playing lullaby kept playing, where the webrtc session stopped it. Since then it has also run on an SCD951 and an SCD923, both asking for 1080p.
 
 - The first version reaches the monitor on your local network only. If no H.264 video arrives, the same start falls back to the webrtc session, and that camera skips imm for 5 minutes. Nothing moves a running stream back to imm afterwards: with a viewer that never disconnects (Frigate, an always-on go2rtc), the camera stays on webrtc until that viewer reconnects. A start can take up to 16 seconds before it falls back, or 20 when a LAN attempt runs first. A stream that starts while privacy mode is on sends no video, so it uses the webrtc session, which still carries the sound, and that camera skips imm for the next 5 minutes.
 - `/sd` streams, and talkback in its session-wide mode, always use webrtc. With `talkback_mode: on_demand` the stream keeps imm, and a talk opens a webrtc session of its own, or, with **Two-way audio over the LAN**, talks on the imm session itself (not tried on a monitor yet).
@@ -274,7 +278,7 @@ The integration keeps its own LAN session with the monitor, separate from the br
 
   The poll comes back within 30 seconds of the session dropping. A monitor that has never reported DPS 212 keeps the poll and the cloud copy of commands. The integration log says `Cloud poll for <camera> paused: its LAN session at protocol 3.5 pushes state and alarms`, and later `Cloud poll for <camera> resumed`.
 
-The 3.4+ behaviour follows Leonard Pitzu's measurements on his SCD973/26 at protocol 3.5. Nobody has tested it here on a 3.4 or 3.5 monitor yet.
+The 3.4+ behaviour follows Leonard Pitzu's measurements on his SCD973/26 at protocol 3.5. It has since been measured on an SCD951 at 3.4, not yet on a 3.5 monitor here.
 
 During a cloud outage, a LAN session that has proven its key keeps the entities available. On 3.3, a session proves its key with its first decrypted push. The integration logs one warning when the cloud fails, `Cloud for <camera> failed (…); its LAN session keeps it available until the cloud answers again`, and `Cloud for <camera> answers again` when it does. A session the cloud refuses (a login that expired) starts the reauthentication once and logs `Tuya session for <camera> is no longer valid (…)`, after the generic line when the cloud had already failed in another way; the LAN session keeps running meanwhile. On 3.3, alerts come only from the cloud poll, so Motion Detected, Sound Detected and Crying Detected read unavailable until the cloud answers. They cannot fire in the meantime, and showing them as unavailable makes that visible. The same goes for a 3.4+ monitor that has never reported DPS 212. Without a LAN session, every entity goes unavailable during an outage, as before.
 
@@ -291,8 +295,9 @@ If the monitor is paired again and gets a new local key, the next cloud poll pic
 | 249 | `voice_upgrade` | Recordings changed | `upgrade` |
 | 207 | `sensor_temperature` | Temperature | °C × 100 |
 | 209 | `play_volume` | Volume | 1–100 |
-| 134 | `motion_switch` | Motion alert | on/off |
-| 139 | `decibel_switch` | Sound alert | on/off |
+| 134 | `motion_switch` | Detect motion | on/off |
+| 139 | `decibel_switch` | Detect sound | on/off |
+| 106 / 140 | `motion_sensitivity` / `decibel_sensitivity` | Motion / sound sensitivity | `0` low, `1` medium, `2` high |
 | 231 | `temp_max_switch` | Temperature alert, both limits | on/off |
 | 233 / 234 | `temp_max_cvalue` / `temp_min_cvalue` | Temperature alert upper / lower limit | °C × 100, step 100 |
 | 237 | `privacy_switch` | Privacy mode | 0/1 |

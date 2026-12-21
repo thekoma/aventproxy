@@ -3,6 +3,49 @@
 This is the beta card: it follows release candidates of the integration.
 Stay on the stable card unless you are testing an rc.
 
+## 2026.12.0-rc1
+
+Update the integration and this card together. Several new options need both: a bridge older than this rc ignores them, and with **Password on the RTSP streams** on, an older bridge serves without a password and the integration opens a repair issue to say so. Every new option is off, or keeps the old behaviour, until you change it.
+
+**Before you update: the detection switches are now configuration entities.** "Motion alert", "Sound alert" and "Cry alert" are now called "Detect motion", "Detect sound" and "Detect crying", under Configuration on the device page. Their entity ids do not change (Luuk Visser, [#154](https://github.com/thekoma/aventproxy/pull/154)). Home Assistant leaves configuration entities out when an action targets a whole area or device, and Assist no longer exposes them by default. An automation that turns them on with `switch.turn_on` on an area or on the monitor device stops reaching them, with no error. Target them by entity id instead.
+
+**Please check.** Nothing in this rc has been tried on a protocol 3.5 monitor yet. Luuk's bridge measurements used his own test image, not this add-on under the Supervisor. What would help most, on [#110](https://github.com/thekoma/aventproxy/issues/110) with your model and firmware:
+- On 3.5: does the monitor stay connected with the quicker keep-alive, with no `LAN heartbeat not answered` line every few seconds in the debug log?
+- Does your monitor show the **Motion sensitivity** and **Sound sensitivity** selects, and do they match the app?
+- Pause a lullaby from the app or the parent unit: does **Lullaby time left** stay where it was, then count down again on play?
+- With **Two-way audio over the LAN** on, a talk from Home Assistant's camera dialog. Nobody has tried that path yet.
+
+**Integration**
+- New sensors **Lullaby time left** and **Night light time left** count down the monitor's timer, with an `ends_at` attribute. A pause keeps the end (Luuk Visser, [#139](https://github.com/thekoma/aventproxy/pull/139)).
+- Upload your own audio into the monitor's two custom lullaby slots with the `upload_lullaby` action (up to 90 seconds), remove it with `delete_lullaby`, and play it from the new **Lullaby recording** select. The select is unavailable while the monitor holds no recording (David Haasnoot, [#134](https://github.com/thekoma/aventproxy/pull/134)).
+- **Motion sensitivity** and **Sound sensitivity** selects (low, medium, high), once the monitor reports them (Luuk Visser, [#202](https://github.com/thekoma/aventproxy/pull/202)).
+- **Temperature alert** switch and its lower and upper limits, 0 to 40 °C. The alarm itself is a Tuya cloud message, not an entity (Luuk Visser, [#203](https://github.com/thekoma/aventproxy/pull/203)).
+- **Snapshot interval** under Configure: a dashboard picture is pulled at most once per interval, so it no longer wakes the monitor's stream on every refresh. 0 turns it off (Luuk Visser, [#180](https://github.com/thekoma/aventproxy/pull/180)).
+- The LAN keep-alive fails fast: a monitor that went silent is noticed in about 5 to 14 seconds instead of 15 to 60 (Luuk Visser, [#145](https://github.com/thekoma/aventproxy/pull/145)).
+- A SenseIQ sleep session no longer drops out during a sleep stage longer than 5 minutes (Matyas Kone, [#207](https://github.com/thekoma/aventproxy/pull/207)).
+- The device page shows the model name for three more product ids (Luuk Visser, [#201](https://github.com/thekoma/aventproxy/pull/201)).
+- On protocol 3.4 and 3.5, commands use the held LAN session, and fall back after 3 seconds ([#195](https://github.com/thekoma/aventproxy/pull/195)). The LAN listener restarts after an unexpected error (Luuk Visser, [#179](https://github.com/thekoma/aventproxy/pull/179)).
+- Lullaby picks work on monitors whose track ids are reversed, such as product 7d9t… ([#190](https://github.com/thekoma/aventproxy/pull/190), [#189](https://github.com/thekoma/aventproxy/issues/189)), and sound pushes from an SCD860 fire **Sound detected** ([#191](https://github.com/thekoma/aventproxy/pull/191), [#59](https://github.com/thekoma/aventproxy/issues/59)). Both wait for confirmation on a real monitor.
+- An HTML error page from the cloud while fetching the lullaby list no longer fails the whole poll.
+
+**Integration and add-on (update both)**
+- **Stream path**, a diagnostic sensor that is off by default, shows how each stream runs: `local`, `imm`, `webrtc` or `idle`. The bridge serves it on the RTSP port + 1. Turning it on restarts the bridge once (Luuk Visser, [#182](https://github.com/thekoma/aventproxy/pull/182)).
+- **Cloud fallback** under Configure picks what a stream uses when it does not take the LAN: `webrtc` (the default, as before), `webrtc_lan`, which drops the STUN/TURN servers ([#183](https://github.com/thekoma/aventproxy/pull/183)), or `none`, which keeps the bridge off the cloud for streaming entirely ([#185](https://github.com/thekoma/aventproxy/pull/185)). The form refuses `none` with two-way audio on or LAN streaming off (Luuk Visser).
+- **Password on the RTSP streams** (off): RTSP Digest on every stream, and a token on the status port. While it is off and the bridge listens beyond localhost, the add-on log says so at start (Luuk Visser, [#186](https://github.com/thekoma/aventproxy/pull/186)).
+- **Sound in Home Assistant's own player**: a stream asked for with `?audio=aac` carries an AAC copy of the audio, which HLS can play. The image now ships a small static ffmpeg (about 3 MB) for it (Luuk Visser, [#188](https://github.com/thekoma/aventproxy/pull/188)).
+- **Two-way audio over the LAN** (off): a talk uses the stream's own LAN or imm session, the way the Philips app talks, instead of opening a cloud session for each talk. Needs **Two-way audio (talkback)** on (Luuk Visser, [#204](https://github.com/thekoma/aventproxy/pull/204)).
+
+**Add-on**
+- LAN streaming for monitors on protocol 3.4 and 3.3, about 0.4 seconds faster to start, asking for 1080p (Luuk Visser, [#155](https://github.com/thekoma/aventproxy/pull/155), [#156](https://github.com/thekoma/aventproxy/pull/156), [#157](https://github.com/thekoma/aventproxy/pull/157), [#158](https://github.com/thekoma/aventproxy/pull/158)). imm streams move back to the LAN when they can ([#197](https://github.com/thekoma/aventproxy/pull/197)), and imm asks for 1080p too (Luuk Visser, [#199](https://github.com/thekoma/aventproxy/pull/199)).
+- The picture now plays on Apple clients (the iOS app, Safari, QuickTime), and a viewer joining a running stream gets a full frame in about a second instead of waiting for the next one (Piotr Zieliński, [#215](https://github.com/thekoma/aventproxy/pull/215), [#214](https://github.com/thekoma/aventproxy/issues/214)).
+- The image is distroless and starts with `avent-webrtc-bridge supervise`, which replaces `run.sh`. There is no shell in the container any more, so `docker exec … sh` no longer works ([#171](https://github.com/thekoma/aventproxy/pull/171), [#124](https://github.com/thekoma/aventproxy/issues/124)).
+- A malformed 3-byte frame from a 3.3 monitor no longer crashes the bridge (Luuk Visser, [#213](https://github.com/thekoma/aventproxy/pull/213)).
+- UDP talkback audio is accepted only from the client's own address ([#192](https://github.com/thekoma/aventproxy/pull/192)).
+- Smaller fixes: a closed connection is no longer logged as an RTSP error ([#198](https://github.com/thekoma/aventproxy/pull/198)), a clearer error while waiting for the answer to an offer (Luuk Visser, [#181](https://github.com/thekoma/aventproxy/pull/181)), the talkback option text names `on_demand` as the default (Luuk Visser, [#177](https://github.com/thekoma/aventproxy/pull/177)), kcp-go 5.7.12.
+
+**Docs**
+- `standalone/` has a login script and a guide for running the bridge without Home Assistant, with Homebridge (d3likafa, [#208](https://github.com/thekoma/aventproxy/pull/208)). The README explains the status light, pairing and reset (Luuk Visser, [#200](https://github.com/thekoma/aventproxy/pull/200)).
+
 ## 2026.11.2-rc1
 
 Update the integration and this card together. This rc builds on 2026.11.1. The bridge has one small change; the rest is in the integration.
