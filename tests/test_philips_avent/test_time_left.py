@@ -597,3 +597,10 @@ class TestTheSensor:
         entity.coordinator.data = {"245": 1762, "246": "stopping", "201": "play"}
         entity._handle_coordinator_update()
         assert entity.native_value == 0 and entity.extra_state_attributes is None
+
+
+def test_the_lullaby_sensor_gets_the_pause_check():
+    # The setup line lost lullaby_paused once in a merge, and every test still
+    # passed: a pause from Home Assistant then zeroed the countdown.
+    source = " ".join((COMPONENT / "sensor.py").read_text(encoding="utf-8").split())
+    assert '"lullaby_time_left", "mdi:timer-music-outline", lullaby_running, lullaby_paused)' in source

@@ -518,7 +518,8 @@ class PhilipsAventCoordinator(DataUpdateCoordinator):
         self._catalogue_refreshed_at = now
         try:
             result = await self.api.get_audio_catalogue(self.camera_id, LULLABY_BIZ_CODE)
-        except (TuyaAPIError, aiohttp.ClientError, TimeoutError) as err:
+        except (TuyaAPIError, aiohttp.ClientError, TimeoutError, ValueError) as err:
+            # ValueError: an HTML error page instead of JSON, as _refresh_sleep_day sees it.
             _LOGGER.debug("Lullaby catalogue fetch failed for %s: %s", self.camera_name, err)
             return
         tracks = audio.parse_catalogue(result)
