@@ -87,6 +87,9 @@ class FakeApi:
     async def get_sleep_day(self, dev_id, date):
         return []
 
+    async def get_audio_catalogue(self, dev_id, code):
+        return {"audioInfoVOList": []}
+
 
 @pytest.fixture
 def make(monkeypatch):
