@@ -12,7 +12,21 @@ def _coordinator(device_info, name="Nursery", display_name=None):
 class TestBuildDeviceInfo:
     def test_generic_model_for_unknown_product_id(self):
         """No more hard-coded SCD973: unknown productId gets the generic model."""
-        info = build_device_info(_coordinator({"productId": "selj2idknqhjnids"}), "cam1")
+        info = build_device_info(_coordinator({"productId": "unknownproduct01"}), "cam1")
+        assert info["model"] == "Avent Baby Monitor"
+
+    def test_product_ids_named_as_the_philips_app_names_them(self):
+        """The Philips app 1.9.1's string resources pair each productId with its models."""
+        for product_id, model in (
+            ("selj2idknqhjnids", "Avent SCD951/SCD953"),
+            ("7d9t0rygsm7ztnww", "Avent SCD971/SCD973/SCD974"),
+            ("3l0hsxadkjdhijpi", "Avent SCD641/SCD643"),
+        ):
+            assert build_device_info(_coordinator({"productId": product_id}), "cam1")["model"] == model
+
+    def test_product_id_shared_by_other_models_stays_generic(self):
+        """kzm54lhabeeucq5a: the app says SCD921/SCD923, an SCD973 and an SCD953P report it too."""
+        info = build_device_info(_coordinator({"productId": "kzm54lhabeeucq5a"}), "cam1")
         assert info["model"] == "Avent Baby Monitor"
 
     def test_product_id_exposed_as_model_id(self):
