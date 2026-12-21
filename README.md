@@ -22,6 +22,7 @@ Home Assistant integration for Philips Avent SCD973/SCD923 baby monitors, provid
 | 🏃 Detect motion | Switch (configuration) | The camera's motion detection on/off |
 | 🔊 Detect sound | Switch (configuration) | The camera's sound detection on/off |
 | 😢 Detect crying | Switch (configuration) | The camera's cry detection on/off (SenseIQ monitors) |
+| 🎚️ Motion sensitivity, Sound sensitivity | Select (configuration) | Low, medium or high, once the monitor reports it |
 | 🏃 Motion Detected | Binary Sensor | Fires when motion is detected (auto-clears after 30s) |
 | 🔊 Sound Detected | Binary Sensor | Fires when sound is detected (auto-clears after 30s) |
 | 🔒 Privacy Mode | Switch | Camera on/off |
