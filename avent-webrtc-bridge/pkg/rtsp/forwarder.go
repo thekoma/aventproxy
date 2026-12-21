@@ -56,6 +56,14 @@ type RTPForwarder struct {
 	// backchannelSink takes talkback audio from the clients; see
 	// SetBackchannelSink.
 	backchannelSink func(*rtp.Packet)
+
+	// Keyframe requests for clients that start playing (keyframe.go).
+	// keyframeRequester asks the source for one; see SetKeyframeRequester.
+	keyframeRequester func()
+	keyframeWanted    bool      // a client started playing and no IDR came since
+	keyframeAskedAt   time.Time // when the last request went out
+	keyframeAsks      int       // requests made for the current wait
+	keyframeGaveUp    bool      // the current wait used its requests, and said so
 }
 
 type RTPClient struct {
@@ -100,6 +108,11 @@ type RTPClient struct {
 	// failing is set while sends to this client fail with an error that is
 	// not a dead client's, so that streak is logged once, not per packet.
 	failing bool
+
+	// keyframeWaitSince is when the client started playing, until the first
+	// IDR after it; zero otherwise. Only for the log line that says how long
+	// the client waited for a picture.
+	keyframeWaitSince time.Time
 }
 
 func NewRTPForwarder() *RTPForwarder {
@@ -232,8 +245,9 @@ func (rf *RTPForwarder) Play(sessionID string) bool {
 	rf.mutex.Lock()
 	defer rf.mutex.Unlock()
 	client, ok := rf.clients[sessionID]
-	if ok {
+	if ok && !client.playing {
 		client.playing = true
+		rf.clientStartedLocked(client, time.Now())
 	}
 	return ok
 }
@@ -251,7 +265,10 @@ func (rf *RTPForwarder) AddTCPClient(sessionID string, conn net.Conn, videoRTPCh
 		existingClient.audioRTPChannel = audioRTPChannel
 		existingClient.backAudioRTPChannel = backAudioRTPChannel
 		existingClient.lastActivity = time.Now()
-		existingClient.playing = true
+		if !existingClient.playing {
+			existingClient.playing = true
+			rf.clientStartedLocked(existingClient, existingClient.lastActivity)
+		}
 		return nil
 	}
 
@@ -268,6 +285,7 @@ func (rf *RTPForwarder) AddTCPClient(sessionID string, conn net.Conn, videoRTPCh
 	}
 
 	rf.clients[sessionID] = client
+	rf.clientStartedLocked(client, client.lastActivity)
 
 	core.Logger.Trace().Msgf("Added TCP RTP client %s (video channel:%d, audio channel:%d, back audio channel:%d)",
 		sessionID, videoRTPChannel, audioRTPChannel, backAudioRTPChannel)
@@ -508,6 +526,7 @@ func (rf *RTPForwarder) forwardOrderedVideo(packet *rtp.Packet) {
 	if len(rf.clients) == 0 {
 		return
 	}
+	rf.noteVideoLocked(packet, nalType, time.Now())
 
 	// Before IDR keyframe (5), inject cached SPS/PPS. They belong to the
 	// IDR's access unit, so they take its timestamp and get their own
@@ -572,8 +591,10 @@ func (rf *RTPForwarder) Stop() {
 		client.close()
 		delete(rf.clients, sessionID)
 	}
-	// No client survives a stop, so the clocks may start over too.
+	// No client survives a stop, so the clocks may start over too, and no
+	// one waits for a keyframe any more.
 	rf.resetSourceLocked()
+	rf.keyframeWanted = false
 	rf.videoTs, rf.audioTs = frameClock{}, audioClock{}
 
 	core.Logger.Trace().Msg("RTPForwarder stopped and all clients cleared")
@@ -597,6 +618,11 @@ func (rf *RTPForwarder) resetSourceLocked() {
 	rf.spsPacket, rf.ppsPacket = nil, nil
 	rf.videoSeqOffset = 0
 	rf.resetVideoOrderLocked()
+	// Requests made of the old source say nothing about the next one: a
+	// client still waiting has the next source asked afresh.
+	rf.keyframeAskedAt = time.Time{}
+	rf.keyframeAsks = 0
+	rf.keyframeGaveUp = false
 }
 
 // ResetVideoOrder forgets the packets held for reordering, for a new session

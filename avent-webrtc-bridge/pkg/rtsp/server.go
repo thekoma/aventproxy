@@ -769,6 +769,7 @@ func NewCameraStream(camera *storage.CameraInfo, resolution string, user *storag
 	}
 
 	stream.forwarder = NewRTPForwarder()
+	stream.forwarder.SetKeyframeRequester(stream.requestKeyframe)
 	if server.talkOnDemand() {
 		stream.talk = newTalker(camera.DeviceName, stream.openTalkSession)
 	}

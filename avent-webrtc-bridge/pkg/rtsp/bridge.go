@@ -71,6 +71,10 @@ type WebRTCBridge struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
+	// keyframeTarget is where RequestKeyframe sends its PLI, set by pion's
+	// track callback and read on the forwarder's goroutines (keyframe.go).
+	keyframeTarget atomic.Pointer[keyframeTarget]
+
 	// RTP forwarding
 	videoTrack *pion.TrackRemote
 	audioTrack *pion.TrackRemote
@@ -526,6 +530,9 @@ func (wb *WebRTCBridge) setupPeerConnection(webRTCConfig *tuya.WebRTCConfig) err
 			wb.videoTrack = track
 
 			if !wb.isHEVC {
+				// HEVC video comes over the datachannel, where a PLI on this
+				// track asks for nothing.
+				wb.keyframeTarget.Store(&keyframeTarget{pc: wb.peerConnection, ssrc: uint32(track.SSRC())})
 				go wb.handleVideoTrack(track)
 			}
 		} else if track.Kind() == pion.RTPCodecTypeAudio {
