@@ -16,8 +16,9 @@ import (
 // session opens only while an RTSP client sends audio on the backchannel.
 //
 // Issue #72: a two-way session pauses a playing lullaby, and imm and the LAN
-// carry no return audio, so a session-wide talkback costs every viewer the
-// lullaby and the app's own transport. Home Assistant 2026.11 sends the
+// carry no return audio (except a talk with LANTalk, talk_lan.go), so a
+// session-wide talkback costs every viewer the lullaby and the app's own
+// transport. Home Assistant 2026.11 sends the
 // microphone only while its toggle is on (ha-web-rtc-player replaces the
 // track with none when it is off), so on demand the lullaby pauses only while
 // a parent talks.
@@ -214,8 +215,12 @@ func (b talkBridge) BackchannelReady() bool { return b.backchannel.Load() != nil
 
 // openTalkSession builds the webrtc session a talk uses. It asks for the sub
 // stream: its video is thrown away, and the main session keeps serving the
-// clients.
+// clients. With LANTalk, the stream's own LAN or imm session carries the
+// talk instead when it can (talk_lan.go).
 func (cs *CameraStream) openTalkSession(onError func(error)) (talkSession, error) {
+	if s := cs.lanTalkSession(onError); s != nil {
+		return s, nil
+	}
 	var storageManager *storage.StorageManager
 	if cs.server != nil {
 		storageManager = cs.server.storageManager

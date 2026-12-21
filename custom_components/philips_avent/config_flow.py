@@ -29,6 +29,7 @@ from .const import (
     CONF_DEVICE_ID,
     CONF_ECODE,
     CONF_LAN_STREAMING,
+    CONF_LAN_TALK,
     CONF_PARTNER,
     CONF_RTSP_AUTH,
     CONF_SID,
@@ -40,6 +41,7 @@ from .const import (
     DEFAULT_BRIDGE_PORT,
     DEFAULT_CLOUD_FALLBACK,
     DEFAULT_LAN_STREAMING,
+    DEFAULT_LAN_TALK,
     DEFAULT_RTSP_AUTH,
     DEFAULT_SNAPSHOT_INTERVAL,
     DEFAULT_TALKBACK,
@@ -438,6 +440,7 @@ class PhilipsAventOptionsFlowHandler(config_entries.OptionsFlow):
         current_talkback = self.config_entry.options.get(
             CONF_TALKBACK, DEFAULT_TALKBACK
         )
+        current_lan_talk = self.config_entry.options.get(CONF_LAN_TALK, DEFAULT_LAN_TALK)
         current_lan_streaming = self.config_entry.options.get(
             CONF_LAN_STREAMING, DEFAULT_LAN_STREAMING
         )
@@ -460,6 +463,7 @@ class PhilipsAventOptionsFlowHandler(config_entries.OptionsFlow):
                         int, vol.Range(min=1024, max=65535)
                     ),
                     vol.Optional(CONF_TALKBACK, default=current_talkback): bool,
+                    vol.Optional(CONF_LAN_TALK, default=current_lan_talk): bool,
                     vol.Optional(CONF_LAN_STREAMING, default=current_lan_streaming): bool,
                     vol.Optional(CONF_SNAPSHOT_INTERVAL, default=current_snapshot_interval): vol.All(
                         int, vol.Range(min=0, max=1440)
