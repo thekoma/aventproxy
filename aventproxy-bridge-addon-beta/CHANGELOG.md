@@ -3,6 +3,14 @@
 This is the beta card: it follows release candidates of the integration.
 Stay on the stable card unless you are testing an rc.
 
+## 2026.12.0-rc2
+
+Only the integration changed since rc1. The bridge is the same, but update this card with it, so both stay at the same version.
+
+**Fix:** on the SCD860, the **Sound sensitivity** select offered low, medium and high, while the monitor has only low and high. Medium was really its high, and High wrote a value the monitor does not take, so it fell back to low. On that model the select now offers Low and High, as the app does; other models keep the three levels (found by FallenRiteMonk on [#59](https://github.com/thekoma/aventproxy/issues/59), [#218](https://github.com/thekoma/aventproxy/pull/218)).
+
+What rc1 asked you to check still applies, below.
+
 ## 2026.12.0-rc1
 
 Update the integration and this card together. Several new options need both: a bridge older than this rc ignores them, and with **Password on the RTSP streams** on, an older bridge serves without a password and the integration opens a repair issue to say so. Every new option is off, or keeps the old behaviour, until you change it.

@@ -84,6 +84,10 @@ DPS_SOUND_SENSITIVITY = "140"
 # MotionMonitorSensitivityMode and SoundSensitivityMode); switching detection off
 # is DPS 134/139, not a sensitivity value.
 SENSITIVITY_VALUES = {"low": "0", "medium": "1", "high": "2"}
+# The SCD860 (hduoyookoe1b3in0) has only low and high, as "0" and "1" (#59): its
+# app shows two levels, and "2" is a value the monitor does not take back.
+TWO_LEVEL_SENSITIVITY_VALUES = {"low": "0", "high": "1"}
+TWO_LEVEL_SENSITIVITY_PRODUCTS = frozenset({"hduoyookoe1b3in0"})
 DPS_LULLABY_CONTROL = "201"
 DPS_LULLABY_VOLUME = "209"
 DPS_LULLABY_MODE = "203"
@@ -314,9 +318,16 @@ CONF_AAC_AUDIO = "aac_audio"
 DEFAULT_AAC_AUDIO = False
 
 
-def sensitivity_option(value) -> str | None:
+def sensitivity_values(product_id: str | None) -> dict[str, str]:
+    """The sensitivity options a product has, each with the DPS value it writes."""
+    if product_id in TWO_LEVEL_SENSITIVITY_PRODUCTS:
+        return TWO_LEVEL_SENSITIVITY_VALUES
+    return SENSITIVITY_VALUES
+
+
+def sensitivity_option(value, values: dict[str, str] = SENSITIVITY_VALUES) -> str | None:
     """The select option for a sensitivity DPS value ("0"/"1"/"2", also as int), or None."""
-    for option, raw in SENSITIVITY_VALUES.items():
+    for option, raw in values.items():
         if str(value) == raw:
             return option
     return None
