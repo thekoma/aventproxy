@@ -27,12 +27,12 @@ from .const import (
     DPS_SOUND_SENSITIVITY,
     LULLABY_BIZ_CODE,
     LULLABY_TRACK_MAP,
-    SENSITIVITY_VALUES,
     TIMER_OPTIONS,
     TIMER_SECONDS_TO_LABEL,
     lullaby_report_id,
     lullaby_track_id,
     sensitivity_option,
+    sensitivity_values,
 )
 from .coordinator import PhilipsAventCoordinator
 from .entity import add_entities_when_ready, build_device_info, dps_present
@@ -79,6 +79,8 @@ def _sensitivity(coordinator, cam_id: str, dps_id: str, key: str, icon: str) -> 
 class AventSensitivitySelect(CoordinatorEntity, SelectEntity):
     """Motion or sound alert sensitivity: low, medium, high (the app's settings).
 
+    The SCD860 has low and high only, so its select offers those two.
+
     Written like the alert switches, over the LAN when there is a session. A
     change made in the Philips app shows up with the next cloud poll while the
     cloud is polled, or earlier if the monitor pushes it over the LAN; behind a
@@ -90,7 +92,6 @@ class AventSensitivitySelect(CoordinatorEntity, SelectEntity):
 
     def __init__(self, coordinator: PhilipsAventCoordinator, cam_id: str, dps_id: str, key: str, icon: str):
         super().__init__(coordinator)
-        self._attr_options = list(SENSITIVITY_VALUES)
         self._dps_id = dps_id
         self._attr_translation_key = key
         self._attr_icon = icon
@@ -98,12 +99,21 @@ class AventSensitivitySelect(CoordinatorEntity, SelectEntity):
         self._attr_device_info = build_device_info(coordinator, cam_id)
 
     @property
+    def _values(self) -> dict[str, str]:
+        # Read each time: device_info comes from the cloud poll, which may answer after setup.
+        return sensitivity_values((self.coordinator.device_info or {}).get("productId"))
+
+    @property
+    def options(self) -> list[str]:
+        return list(self._values)
+
+    @property
     def current_option(self) -> str | None:
-        return sensitivity_option((self.coordinator.data or {}).get(self._dps_id))
+        return sensitivity_option((self.coordinator.data or {}).get(self._dps_id), self._values)
 
     async def async_select_option(self, option: str) -> None:
         # set_dps shows the new value until the monitor confirms it.
-        await self.coordinator.set_dps({self._dps_id: SENSITIVITY_VALUES[option]})
+        await self.coordinator.set_dps({self._dps_id: self._values[option]})
 
 
 class AventLullabySelect(CoordinatorEntity, SelectEntity):
