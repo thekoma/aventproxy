@@ -2,13 +2,13 @@
 
 ## 2026.12.0
 
-Dear parents, and everyone who watches over a sleeping child with a Philips Avent baby monitor,
+Dear parents, and everyone who watches over a sleeping child with a Philips Avent baby monitor 🎄
 
-this is my Christmas present for you, and it's the biggest release this project has had. Twenty-four pull requests went into it, and most of them were not written by me. Your monitor can now stream over your own network on protocol 3.3 and 3.4 too, not only 3.5, and asks for 1080p, without the Tuya cloud in the middle. The picture plays on iPhones and in Safari, Home Assistant's own player has sound, you can upload your own lullabies, and you can see how long the lullaby and the night light have left. I hope you like it, and that it lets you check on your little ones a bit more calmly at night.
+This is my Christmas present for you 🎁 It's the biggest release this project has had: twenty-four pull requests, and most of them were not written by me. Your monitor can now stream over your own network on protocol 3.3 and 3.4 too, not only 3.5, and asks for 1080p, without the Tuya cloud in the middle. The picture plays on iPhones and in Safari, Home Assistant's own player has sound, you can upload your own lullabies, and you can see how long the lullaby and the night light have left. I hope you like it, and that it lets you check on your little ones a bit more calmly at night 👶
 
-When I started this in April, I only wanted to see one monitor in Home Assistant. Since then 43 people have written code, tested release candidates, sent logs taken at night while their children slept in the next room, and opened issues on models I have never held in my hands. I could not have done any of it alone, and every name is at the bottom of this page.
+When I started this in April, I only wanted to see one monitor in Home Assistant. Since then 43 people have written code, tested release candidates, sent logs taken at night while their children slept in the next room, and opened issues on models I have never held in my hands. I could not have done this alone, and I've tried to name all of you at the bottom of this page ❤️
 
-Merry Christmas to you and your families. If something breaks while you unwrap it, please open an issue. I'll read it, maybe a little more slowly between the 24th and the 26th.
+Merry Christmas to you and your families ✨ If something breaks while you unwrap it, please open an issue. I'll read it, maybe a little more slowly between the 24th and the 26th.
 
 Andrea
 
@@ -59,9 +59,9 @@ Update the integration and this card together. Several new options need both: an
 
 ### Thank you, 2026
 
-**Luuk Visser** (@luukvisser) sent 43 pull requests this year. LAN streaming on 3.3 and 3.4 at 1080p, the stream path sensor, the RTSP password, the cloud fallback, sound in Home Assistant's player, two-way audio over the LAN and the timer sensors are his, measured on his own SCD923 and SCD951. More than half of this release has his name on it.
+**Luuk Visser** (@luukvisser) sent 43 pull requests this year. LAN streaming on 3.3 and 3.4 at 1080p, the stream path sensor, the RTSP password, the cloud fallback, sound in Home Assistant's player, two-way audio over the LAN and the timer sensors are his, measured on his own SCD923 and SCD951. More than half of this release carries his name, and I'm very grateful for it.
 
-**Leonard Pitzu** (@leonardpitzu) is where streaming without the cloud began. His work on the LAN channel ([#51](https://github.com/thekoma/aventproxy/issues/51)) is the base of every local stream, and he is co-author of 19 commits, from the 3.5 frames to the ICE and KCP media.
+**Leonard Pitzu** (@leonardpitzu) started streaming without the cloud. His work on the LAN channel ([#51](https://github.com/thekoma/aventproxy/issues/51)) is the base of every local stream, and he is co-author of 19 commits, from the 3.5 frames to the ICE and KCP media.
 
 Code and fixes:
 - Piotr Zieliński (@zett93): the picture on Apple clients and fast joins ([#214](https://github.com/thekoma/aventproxy/issues/214), [#215](https://github.com/thekoma/aventproxy/pull/215))
@@ -101,7 +101,9 @@ Tests, logs and reports, often from a monitor I don't have:
 - @juulie: the first SCD951 ([#33](https://github.com/thekoma/aventproxy/issues/33))
 - @rlesniak, @ajkblue, @ChristiaanW123, @mrmannetje, @DeutscheMark, @bojanmk1, @supercairos and @m0n0rail, for tests and answers on [#40](https://github.com/thekoma/aventproxy/issues/40), [#42](https://github.com/thekoma/aventproxy/issues/42), [#44](https://github.com/thekoma/aventproxy/issues/44), [#62](https://github.com/thekoma/aventproxy/issues/62), [#72](https://github.com/thekoma/aventproxy/issues/72) and [#75](https://github.com/thekoma/aventproxy/issues/75)
 
-And thanks to everyone who installed an rc without saying a word. No news was good news.
+Thanks also to everyone who installed an rc and never had a reason to write: no news was good news 🙂
+
+I'm sure I've missed someone. If that's you, I'm sorry. Tell me on any issue and I'll add you.
 
 ## 2026.11.2
 
