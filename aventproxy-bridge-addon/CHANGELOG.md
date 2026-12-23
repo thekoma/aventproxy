@@ -2,11 +2,11 @@
 
 ## 2026.12.0
 
-Dear everyone who keeps a Philips Avent monitor next to a cot,
+Dear parents, and everyone who watches over a sleeping child with a Philips Avent baby monitor,
 
-this is my Christmas present for you, and it's the biggest release this project has had. Twenty-four pull requests went into it, and most of them were not written by me. Your monitor can now stream over your own network on protocol 3.3 and 3.4 too, not only 3.5, and asks for 1080p, without the Tuya cloud in the middle. The picture plays on iPhones and in Safari, Home Assistant's own player has sound, you can upload your own lullabies, and you can see how long the lullaby and the night light have left. I hope you like it, and that it makes the nights a little quieter.
+this is my Christmas present for you, and it's the biggest release this project has had. Twenty-four pull requests went into it, and most of them were not written by me. Your monitor can now stream over your own network on protocol 3.3 and 3.4 too, not only 3.5, and asks for 1080p, without the Tuya cloud in the middle. The picture plays on iPhones and in Safari, Home Assistant's own player has sound, you can upload your own lullabies, and you can see how long the lullaby and the night light have left. I hope you like it, and that it lets you check on your little ones a bit more calmly at night.
 
-When I started this in April, I only wanted to see one monitor in Home Assistant. Since then 43 people have written code, tested release candidates, sent logs taken at night with a baby asleep in the next room, and opened issues on models I have never held in my hands. I could not have done any of it alone, and every name is at the bottom of this page.
+When I started this in April, I only wanted to see one monitor in Home Assistant. Since then 43 people have written code, tested release candidates, sent logs taken at night while their children slept in the next room, and opened issues on models I have never held in my hands. I could not have done any of it alone, and every name is at the bottom of this page.
 
 Merry Christmas to you and your families. If something breaks while you unwrap it, please open an issue. I'll read it, maybe a little more slowly between the 24th and the 26th.
 
