@@ -3,6 +3,10 @@
 This is the beta card: it follows release candidates of the integration.
 Stay on the stable card unless you are testing an rc.
 
+## 2026.12.0-rc3
+
+Only the bridge's libraries changed since rc2: pion/webrtc 4.2.30, pion/ice 4.4.10, pion/interceptor 0.1.53, pion/rtcp 1.2.21, golang.org/x/net 0.65.0 and golang.org/x/term 0.49.0 ([#205](https://github.com/thekoma/aventproxy/pull/205), [#206](https://github.com/thekoma/aventproxy/pull/206), [#209](https://github.com/thekoma/aventproxy/pull/209), [#210](https://github.com/thekoma/aventproxy/pull/210), [#211](https://github.com/thekoma/aventproxy/pull/211), [#217](https://github.com/thekoma/aventproxy/pull/217)). The integration and the bridge's own code are the same as in rc2. Update this card with the integration, as usual.
+
 ## 2026.12.0-rc2
 
 Only the integration changed since rc1. The bridge is the same, but update this card with it, so both stay at the same version.
