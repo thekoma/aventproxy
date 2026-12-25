@@ -1,6 +1,6 @@
 module avent-webrtc-bridge
 
-go 1.26.2
+go 1.26.11
 
 require (
 	github.com/eclipse/paho.mqtt.golang v1.5.2
