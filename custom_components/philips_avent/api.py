@@ -216,8 +216,8 @@ class PhilipsAventAPI:
 
     @staticmethod
     def encrypt_password(password: str, pb_key: str) -> str:
-        from Crypto.Cipher import PKCS1_v1_5
-        from Crypto.PublicKey import RSA
+        from Cryptodome.Cipher import PKCS1_v1_5
+        from Cryptodome.PublicKey import RSA
 
         md5_pass = hashlib.md5(password.encode()).hexdigest()
         pem = f"-----BEGIN PUBLIC KEY-----\n{pb_key}\n-----END PUBLIC KEY-----"
