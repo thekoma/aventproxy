@@ -16,13 +16,13 @@ require (
 	github.com/pion/webrtc/v4 v4.2.30
 	github.com/rs/zerolog v1.35.1
 	github.com/spf13/cobra v1.10.2
-	github.com/xtaci/kcp-go/v5 v5.7.12
+	github.com/xtaci/kcp-go/v5 v5.7.13
 	golang.org/x/net v0.65.0
 	golang.org/x/term v0.49.0
 )
 
 require (
-	github.com/emmansun/gmsm v0.45.5 // indirect
+	github.com/emmansun/gmsm v0.45.6 // indirect
 	github.com/gorilla/websocket v1.5.3 // indirect
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/juju/ratelimit v1.0.2 // indirect
@@ -40,11 +40,11 @@ require (
 	github.com/pion/transport/v5 v5.1.7 // indirect
 	github.com/pion/turn/v5 v5.1.4 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
-	github.com/puzpuzpuz/xsync/v4 v4.5.1 // indirect
+	github.com/puzpuzpuz/xsync/v4 v4.5.2 // indirect
 	github.com/spf13/pflag v1.0.9 // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
-	github.com/xtaci/xlib-go v1.0.6 // indirect
-	golang.org/x/crypto v0.61.0 // indirect
+	github.com/xtaci/xlib-go v1.0.9 // indirect
+	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/sync v0.19.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/time v0.16.0 // indirect
