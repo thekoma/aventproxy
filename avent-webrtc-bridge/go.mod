@@ -7,7 +7,7 @@ require (
 	github.com/google/uuid v1.6.0
 	github.com/mattn/go-isatty v0.0.24
 	github.com/mdp/qrterminal v1.0.1
-	github.com/pion/ice/v4 v4.4.10
+	github.com/pion/ice/v4 v4.4.11
 	github.com/pion/interceptor v0.1.53
 	github.com/pion/rtcp v1.2.21
 	github.com/pion/rtp v1.10.6
